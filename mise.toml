@@ -1,0 +1,49 @@
+[tools]
+go = "1.27.4"
+golangci-lint = "2.14.0"
+
+[env]
+_.file = ".env"
+
+[tasks.db-up]
+description = "Start local PostgreSQL"
+run = "docker-compose up -d --wait db"
+
+[tasks.migrate]
+description = "Apply migrations to DATABASE_URL"
+run = "go run ./cmd/puerbot migrate"
+
+[tasks.dev]
+description = "Start local database, migrate, and run the health service"
+run = ["mise run db-up", "mise run migrate", "go run ./cmd/puerbot serve"]
+
+[tasks.test]
+run = "go test ./..."
+
+[tasks.test-integration]
+run = '''
+export DOCKER_HOST="${DOCKER_HOST:-$(docker context inspect | jq -r '.[0].Endpoints.docker.Host')}"
+case "$DOCKER_HOST" in
+  *"/.lima/"*) export TESTCONTAINERS_RYUK_DISABLED=true ;;
+esac
+go test -tags=integration ./tests/integration/...
+'''
+
+[tasks.lint]
+run = '''
+format_diff=$(golangci-lint fmt --diff) || exit $?
+if [ -n "$format_diff" ]; then
+  printf '%s\n' "$format_diff"
+  exit 1
+fi
+golangci-lint run --build-tags=integration ./...
+'''
+
+[tasks.build]
+run = "go build -o ./bin/puerbot ./cmd/puerbot"
+
+[tasks.check]
+depends = ["lint", "test", "test-integration", "build", "race"]
+
+[tasks.race]
+run = "go test -race ./..."
