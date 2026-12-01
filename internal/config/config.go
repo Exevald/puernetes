@@ -22,6 +22,7 @@ type Config struct {
 	TelegramToken   string
 	WebhookSecret   string
 	AllowedChats    map[int64]int64 // chat ID -> bootstrap administrator Telegram user ID
+	RequestTTL      time.Duration
 }
 
 func Load() (Config, error) {
@@ -43,7 +44,13 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 		TelegramToken:   get("TELEGRAM_BOT_TOKEN", ""),
 		WebhookSecret:   get("TELEGRAM_WEBHOOK_SECRET", ""),
 		AllowedChats:    make(map[int64]int64),
+		RequestTTL:      time.Hour,
 	}
+	requestTTL, err := parseRequestTTL(get("TEA_REQUEST_TTL", "60m"))
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RequestTTL = requestTTL
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
 	}
@@ -115,6 +122,14 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, errors.New("BOOTSTRAP_ADMINS contains a chat outside ALLOWED_CHAT_IDS")
 	}
 	return cfg, nil
+}
+
+func parseRequestTTL(value string) (time.Duration, error) {
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration < time.Minute || duration > 24*time.Hour {
+		return 0, errors.New("TEA_REQUEST_TTL must be between 1m and 24h")
+	}
+	return duration, nil
 }
 
 func validWebhookSecret(secret string) bool {

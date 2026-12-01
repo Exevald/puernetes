@@ -175,7 +175,7 @@ func (s *Service) groupMessage(ctx context.Context, tx Tx, updateID int64, msg M
 	case "/help":
 		return s.enqueue(ctx, tx, updateID, "help", SendMessageRequest{
 			ChatID: msg.Chat.ID, MessageThreadID: msg.MessageThreadID,
-			Text: "🍵 Команды: /help — справка. Чаепития появятся на следующем этапе.",
+			Text: "🍵 /shu — начать шу; /tea [чай] — начать чаепитие; /tea в HH:MM — запланировать; /now — текущие; /schedule — запланированные; /request [чай] — найти мастера; /repeat — повторить прошлое. Мастер: /ready, /finish, /cancel, /settea, /time, /place, /capacity, /format. /settings — личные настройки.",
 		})
 	case "/settings", "/start":
 		hint := "Личные настройки доступны в личном чате бота: /settings."

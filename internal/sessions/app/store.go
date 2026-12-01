@@ -1,0 +1,64 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/Exevald/puernetes/internal/sessions/domain"
+)
+
+var ErrNotFound = errors.New("resource not found")
+var ErrConflict = errors.New("resource changed")
+
+type Actor struct {
+	WorkspaceID string
+	UserID      string
+	Role        string
+	Timezone    string
+}
+
+type Participation struct {
+	RSVP     domain.RSVP
+	Attended bool
+}
+
+type Counts struct {
+	Going, Later, SaveCup, Reserved int
+}
+
+type Request struct {
+	ID, WorkspaceID, RequesterID, TeaType, Status string
+	ChatID, ThreadID, MessageID                   int64
+	ExpiresAt                                     time.Time
+	Version                                       int64
+}
+
+type Store interface {
+	Begin(context.Context) (Tx, error)
+}
+
+type Tx interface {
+	Commit(context.Context) error
+	Rollback(context.Context) error
+	RecordUpdate(context.Context, int64, int64) (bool, error)
+	Actor(context.Context, int64, int64, string, bool) (Actor, error)
+	FindSession(context.Context, string, string, bool) (domain.Session, error)
+	ActiveByMaster(context.Context, string, string) ([]domain.Session, error)
+	ActiveForAdmin(context.Context, string) ([]domain.Session, error)
+	CurrentSessions(context.Context, string) ([]domain.Session, error)
+	PlannedSessions(context.Context, string) ([]domain.Session, error)
+	LastCompleted(context.Context, string, string) (domain.Session, error)
+	CreateSession(context.Context, *domain.Session) error
+	SaveSession(context.Context, *domain.Session) error
+	Participation(context.Context, string, string) (Participation, error)
+	Counts(context.Context, string) (Counts, error)
+	SetParticipation(context.Context, string, string, string, domain.RSVP, bool, time.Time) error
+	CreateRequest(context.Context, *Request) error
+	FindRequest(context.Context, string, string) (Request, error)
+	AcceptRequest(context.Context, Request, string, string, time.Time) error
+	CancelRequest(context.Context, Request) error
+	Event(context.Context, string, string, string, int64, string, time.Time) error
+	Reply(context.Context, int64, int64, string, int64, int64, []byte) error
+	ScheduleExpiry(context.Context, string, string, time.Time) error
+}

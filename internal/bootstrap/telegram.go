@@ -12,9 +12,10 @@ import (
 
 	"github.com/Exevald/puernetes/internal/adapters/telegram"
 	identity "github.com/Exevald/puernetes/internal/identity/app"
+	sessionapp "github.com/Exevald/puernetes/internal/sessions/app"
 )
 
-func Webhook(secret string, service *identity.Service, client *telegram.Client, log *slog.Logger) http.Handler {
+func Webhook(secret string, service *identity.Service, client *telegram.Client, log *slog.Logger, sessions ...*sessionapp.Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Telegram-Bot-Api-Secret-Token")), []byte(secret)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -32,7 +33,7 @@ func Webhook(secret string, service *identity.Service, client *telegram.Client, 
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
-		result, err := service.Process(r.Context(), update)
+		result, err := processTelegramUpdate(r.Context(), service, sessions, update)
 		if err != nil {
 			log.Error("processing Telegram update failed", "operation", "webhook_update", "error", err)
 			http.Error(w, "temporary failure", http.StatusServiceUnavailable)
@@ -43,7 +44,7 @@ func Webhook(secret string, service *identity.Service, client *telegram.Client, 
 	})
 }
 
-func Poll(ctx context.Context, service *identity.Service, client *telegram.Client, log *slog.Logger) {
+func Poll(ctx context.Context, service *identity.Service, client *telegram.Client, log *slog.Logger, sessions ...*sessionapp.Service) {
 	var offset int64
 	for ctx.Err() == nil {
 		updates, err := client.GetUpdates(ctx, offset)
@@ -56,7 +57,7 @@ func Poll(ctx context.Context, service *identity.Service, client *telegram.Clien
 			continue
 		}
 		for _, update := range updates {
-			result, err := service.Process(ctx, update)
+			result, err := processTelegramUpdate(ctx, service, sessions, update)
 			if err != nil {
 				log.Error("processing Telegram update failed", "operation", "poll_update", "error", err)
 				pause(ctx, time.Second)
@@ -66,6 +67,13 @@ func Poll(ctx context.Context, service *identity.Service, client *telegram.Clien
 			offset = update.UpdateID + 1
 		}
 	}
+}
+
+func processTelegramUpdate(ctx context.Context, identityService *identity.Service, sessions []*sessionapp.Service, update telegram.Update) (identity.Result, error) {
+	if len(sessions) > 0 && sessions[0] != nil && sessionapp.Handles(update) {
+		return sessions[0].Process(ctx, update)
+	}
+	return identityService.Process(ctx, update)
 }
 
 func acknowledge(ctx context.Context, client *telegram.Client, result identity.Result, log *slog.Logger) {

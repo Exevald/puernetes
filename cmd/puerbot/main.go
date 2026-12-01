@@ -17,6 +17,7 @@ import (
 	"github.com/Exevald/puernetes/internal/bootstrap"
 	"github.com/Exevald/puernetes/internal/config"
 	identity "github.com/Exevald/puernetes/internal/identity/app"
+	sessionapp "github.com/Exevald/puernetes/internal/sessions/app"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -79,6 +80,7 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 		}
 	}
 	service := identity.New(postgres.NewIdentityStore(pool), me.ID, cfg.AllowedChats, cfg.DefaultTimezone, client)
+	sessions := sessionapp.New(postgres.NewSessionStore(pool), me.ID, time.Now, cfg.RequestTTL)
 	service.SetBotUsername(me.Username)
 	if err := service.Bootstrap(ctx); err != nil {
 		return nil, err
@@ -90,12 +92,16 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	commandCancel()
 	var webhook http.Handler
 	if cfg.TelegramMode == "webhook" {
-		webhook = bootstrap.Webhook(cfg.WebhookSecret, service, client, log)
+		webhook = bootstrap.Webhook(cfg.WebhookSecret, service, client, log, sessions)
 	} else {
 		workers.Add(1)
-		go func() { defer workers.Done(); bootstrap.Poll(ctx, service, client, log) }()
+		go func() { defer workers.Done(); bootstrap.Poll(ctx, service, client, log, sessions) }()
 	}
 	workers.Add(1)
 	go func() { defer workers.Done(); bootstrap.Deliver(ctx, postgres.NewOutboundStore(pool), client, log) }()
+	cardStore := postgres.NewCardStore(pool)
+	workers.Add(2)
+	go func() { defer workers.Done(); bootstrap.Cards(ctx, cardStore, client, log) }()
+	go func() { defer workers.Done(); bootstrap.Timers(ctx, cardStore, log, time.Now) }()
 	return webhook, nil
 }

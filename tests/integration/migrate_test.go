@@ -71,7 +71,7 @@ func TestMigrateEmptyDatabaseAndRepeat(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"app_user", "goose_db_version", "membership", "telegram_chat_alias", "telegram_outbound", "telegram_update", "workspace"}
+	want := []string{"app_user", "goose_db_version", "membership", "outbox_event", "participation", "tea_request", "tea_session", "telegram_chat_alias", "telegram_outbound", "telegram_update", "timer_job", "workspace"}
 	if len(got) != len(want) {
 		t.Fatalf("unexpected tables: %v", got)
 	}

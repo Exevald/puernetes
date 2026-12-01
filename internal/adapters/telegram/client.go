@@ -44,6 +44,7 @@ type EditMessageRequest = identity.EditMessageRequest
 
 type APIError struct {
 	Code          int
+	Description   string
 	RetryAfter    int
 	MigrateChatID int64
 }
@@ -51,10 +52,11 @@ type APIError struct {
 func (e *APIError) Error() string { return fmt.Sprintf("Telegram API returned %d", e.Code) }
 
 type envelope struct {
-	OK         bool            `json:"ok"`
-	Result     json.RawMessage `json:"result"`
-	ErrorCode  int             `json:"error_code"`
-	Parameters struct {
+	OK          bool            `json:"ok"`
+	Result      json.RawMessage `json:"result"`
+	ErrorCode   int             `json:"error_code"`
+	Description string          `json:"description"`
+	Parameters  struct {
 		RetryAfter    int   `json:"retry_after"`
 		MigrateChatID int64 `json:"migrate_to_chat_id"`
 	} `json:"parameters"`
@@ -88,7 +90,7 @@ func (c *Client) call(ctx context.Context, method string, input, output any) err
 		if code == 0 {
 			code = resp.StatusCode
 		}
-		return &APIError{Code: code, RetryAfter: result.Parameters.RetryAfter, MigrateChatID: result.Parameters.MigrateChatID}
+		return &APIError{Code: code, Description: result.Description, RetryAfter: result.Parameters.RetryAfter, MigrateChatID: result.Parameters.MigrateChatID}
 	}
 	if output != nil && len(result.Result) > 0 {
 		if err := json.Unmarshal(result.Result, output); err != nil {
@@ -143,6 +145,20 @@ func (c *Client) SendMessage(ctx context.Context, req SendMessageRequest) error 
 	return c.call(ctx, "sendMessage", req, nil)
 }
 
+func (c *Client) SendMessageRef(ctx context.Context, req SendMessageRequest) (int64, error) {
+	if req.Text == "" || len(req.Text) > MaxMessageBytes {
+		return 0, errors.New("telegram message exceeds size limit")
+	}
+	if err := validateMarkup(req.ReplyMarkup); err != nil {
+		return 0, err
+	}
+	var result struct {
+		MessageID int64 `json:"message_id"`
+	}
+	err := c.call(ctx, "sendMessage", req, &result)
+	return result.MessageID, err
+}
+
 func (c *Client) EditMessage(ctx context.Context, req EditMessageRequest) error {
 	if req.Text == "" || len(req.Text) > MaxMessageBytes {
 		return errors.New("telegram message exceeds size limit")
@@ -183,5 +199,10 @@ func (c *Client) SetCommands(ctx context.Context) error {
 	}{[]struct {
 		Command     string `json:"command"`
 		Description string `json:"description"`
-	}{{"help", "Доступные команды"}, {"start", "Начать в личном чате"}, {"settings", "Личные настройки"}}}, nil)
+	}{{"help", "Доступные команды"}, {"start", "Начать в личном чате"}, {"settings", "Личные настройки"},
+		{"shu", "Начать шу"}, {"tea", "Начать чаепитие"}, {"now", "Текущие чаепития"},
+		{"request", "Попросить заварить"}, {"repeat", "Повторить прошлое"}, {"ready", "Чай готов"},
+		{"schedule", "Запланированные чаепития"}, {"settea", "Выбрать чай"}, {"time", "Изменить время"},
+		{"place", "Изменить место"}, {"capacity", "Число мест"}, {"format", "Формат чаепития"},
+		{"finish", "Завершить чаепитие"}, {"cancel", "Отменить чаепитие"}}}, nil)
 }
