@@ -18,6 +18,7 @@ services:
 
   app:
     profiles: ["production"]
+    image: ${PUERBOT_IMAGE:-puerbot:local}
     build: .
     restart: unless-stopped
     depends_on:

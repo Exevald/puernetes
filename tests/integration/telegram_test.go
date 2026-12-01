@@ -186,7 +186,7 @@ func testConcurrentDedupe(ctx context.Context, t *testing.T, pool *pgxpool.Pool,
 func testWebhook(t *testing.T, pool *pgxpool.Pool, service *identity.Service) {
 	t.Helper()
 	webhook := bootstrap.Handler(pool, bootstrap.Webhook(testSecret, service,
-		telegram.NewClient("test-token", nil, ""), slog.Default()))
+		telegram.NewClient("test-token", nil, ""), slog.Default(), &bootstrap.Metrics{}))
 	for _, tt := range []struct {
 		secret, body string
 		want         int

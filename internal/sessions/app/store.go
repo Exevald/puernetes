@@ -12,10 +12,11 @@ var ErrNotFound = errors.New("resource not found")
 var ErrConflict = errors.New("resource changed")
 
 type Actor struct {
-	WorkspaceID string
-	UserID      string
-	Role        string
-	Timezone    string
+	WorkspaceID  string
+	UserID       string
+	Role         string
+	Timezone     string
+	DefaultPlace string
 }
 
 type Participation struct {
@@ -25,6 +26,12 @@ type Participation struct {
 
 type Counts struct {
 	Going, Later, SaveCup, Reserved int
+}
+
+type Stats struct {
+	Announced, Completed, Canceled, Unconfirmed                                 int
+	Shu, Sheng, Gaba, Oolong, Heicha, White, Red, Green, Yellow, Other, Unknown int
+	Attended, Going                                                             int
 }
 
 type GroupSettings struct {
@@ -76,4 +83,8 @@ type Tx interface {
 	SetReadyGroup(context.Context, string, bool) (int64, error)
 	SetQuietHours(context.Context, string, bool, int, int) (int64, error)
 	SetWaterPreset(context.Context, string, int) (int64, error)
+	Stats(context.Context, string, time.Time, time.Time, time.Time) (Stats, error)
+	WorkspaceSetting(context.Context, string, string, string) (string, int64, error)
+	SetMemberRole(context.Context, string, int64, string) (string, string, int64, error)
+	AuditSetting(context.Context, string, string, string, string, string, string) error
 }

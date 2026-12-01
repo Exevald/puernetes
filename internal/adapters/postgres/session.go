@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	sessionWorkspaceQuery = `SELECT id,timezone FROM workspace WHERE tg_chat_id=$1 AND enabled=true`
+	sessionWorkspaceQuery = `SELECT id,timezone,default_place FROM workspace WHERE tg_chat_id=$1 AND enabled=true`
 	sessionActorQuery     = `SELECT u.id,m.role FROM app_user u JOIN membership m ON m.user_id=u.id
 		WHERE u.tg_user_id=$1 AND m.workspace_id=$2 AND m.status='ACTIVE' AND m.observed_at IS NOT NULL`
 	sessionObserveUserQuery = `INSERT INTO app_user(tg_user_id,display_name) VALUES($1,$2)
@@ -117,7 +117,7 @@ func (t *sessionTx) RecordUpdate(ctx context.Context, botID, updateID int64) (bo
 
 func (t *sessionTx) Actor(ctx context.Context, chatID, tgUserID int64, name string, observe bool) (sessionapp.Actor, error) {
 	var actor sessionapp.Actor
-	err := t.tx.QueryRow(ctx, sessionWorkspaceQuery, chatID).Scan(&actor.WorkspaceID, &actor.Timezone)
+	err := t.tx.QueryRow(ctx, sessionWorkspaceQuery, chatID).Scan(&actor.WorkspaceID, &actor.Timezone, &actor.DefaultPlace)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return actor, sessionapp.ErrNotFound
 	}

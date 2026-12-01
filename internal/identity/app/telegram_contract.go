@@ -18,6 +18,7 @@ type Chat struct {
 
 type Message struct {
 	MessageID       int64  `json:"message_id"`
+	Date            int64  `json:"date,omitempty"`
 	MessageThreadID int64  `json:"message_thread_id,omitempty"`
 	From            *User  `json:"from,omitempty"`
 	Chat            Chat   `json:"chat"`

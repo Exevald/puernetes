@@ -17,13 +17,19 @@ import (
 var ErrForbidden = errors.New("not allowed to manage this session")
 
 const (
-	defaultFormat   = "unspecified"
-	staleButton     = "Кнопка устарела"
-	staleCard       = "Карточка устарела"
-	unreserveAction = "unreserve"
-	unknownTea      = "Чай пока не выбран"
-	adminRole       = "ADMIN"
-	openRequest     = "OPEN"
+	defaultFormat     = "unspecified"
+	staleButton       = "Кнопка устарела"
+	staleCard         = "Карточка устарела"
+	unreserveAction   = "unreserve"
+	unknownTea        = "Чай пока не выбран"
+	adminRole         = "ADMIN"
+	openRequest       = "OPEN"
+	commandTimezone   = "/timezone"
+	commandGroupPlace = "/groupplace"
+	commandDMFlag     = "/dmflag"
+	commandRetention  = "/retention"
+	commandRole       = "/role"
+	offValue          = "off"
 )
 
 type Service struct {
@@ -52,7 +58,7 @@ func Handles(update identity.Update) bool {
 		return false
 	}
 	switch Command(update.Message.Text) {
-	case commandShu, commandTea, "/now", "/schedule", "/ready", "/finish", "/cancel", "/repeat", "/request", "/settea", "/time", "/place", "/capacity", "/format", commandTimer, commandTimerPreset, commandNotify, commandQuiet:
+	case commandShu, commandTea, "/now", "/schedule", "/stats", "/status", commandTimezone, commandGroupPlace, commandDMFlag, commandRetention, commandRole, "/ready", "/finish", "/cancel", "/repeat", "/request", "/settea", "/time", "/place", "/capacity", "/format", commandTimer, commandTimerPreset, commandNotify, commandQuiet:
 		return true
 	default:
 		return false
@@ -118,10 +124,16 @@ func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identi
 		return s.nowList(ctx, tx, updateID, actor, msg.Chat.ID, msg.MessageThreadID)
 	case "/schedule":
 		return s.scheduleList(ctx, tx, updateID, actor, msg.Chat.ID, msg.MessageThreadID)
+	case "/stats":
+		return s.stats(ctx, tx, updateID, actor, msg)
+	case "/status":
+		return s.status(ctx, tx, updateID, actor, msg)
 	case "/request":
 		return s.createRequest(ctx, tx, updateID, actor, msg.Chat.ID, msg.MessageThreadID, arguments(msg.Text))
 	case commandTimerPreset, commandNotify, commandQuiet:
 		return s.adminSettingsCommand(ctx, tx, updateID, actor, msg)
+	case commandTimezone, commandGroupPlace, commandDMFlag, commandRetention, commandRole:
+		return s.workspaceAdminCommand(ctx, tx, updateID, actor, msg)
 	default:
 		return s.masterCommand(ctx, tx, updateID, actor, msg)
 	}
@@ -130,7 +142,7 @@ func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identi
 func (s *Service) create(ctx context.Context, tx Tx, updateID int64, actor Actor, chatID, threadID int64, spec CreateSpec) error {
 	now := s.now().UTC()
 	session := domain.Session{Workspace: actor.WorkspaceID, Master: actor.UserID, ChatID: chatID, ThreadID: threadID,
-		Title: spec.Title, TeaType: spec.TeaType, Format: defaultFormat, Status: spec.Status, Version: 1, PlannedAt: spec.PlannedAt}
+		Title: spec.Title, TeaType: spec.TeaType, Format: defaultFormat, Place: actor.DefaultPlace, Status: spec.Status, Version: 1, PlannedAt: spec.PlannedAt}
 	if spec.Status == domain.Preparing {
 		session.StartedAt = &now
 	}
@@ -157,7 +169,7 @@ func (s *Service) repeat(ctx context.Context, tx Tx, updateID int64, actor Actor
 	spec := CreateSpec{Title: last.Title, TeaType: last.TeaType, Status: domain.Preparing}
 	now := s.now().UTC()
 	session := domain.Session{Workspace: actor.WorkspaceID, Master: actor.UserID, ChatID: chatID, ThreadID: threadID,
-		Title: spec.Title, TeaType: spec.TeaType, Format: last.Format, Status: domain.Preparing, Version: 1, StartedAt: &now}
+		Title: spec.Title, TeaType: spec.TeaType, Format: last.Format, Place: actor.DefaultPlace, Status: domain.Preparing, Version: 1, StartedAt: &now}
 	if err := tx.CreateSession(ctx, &session); err != nil {
 		if errors.Is(err, ErrConflict) {
 			return s.reply(ctx, tx, updateID, chatID, threadID, "У вас уже есть активное чаепитие здесь. Завершите его перед повтором.")
@@ -577,7 +589,7 @@ func (s *Service) acceptRequest(ctx context.Context, tx Tx, updateID int64, acto
 		return "Запрос уже закрыт", nil
 	}
 	session := domain.Session{Workspace: r.WorkspaceID, Master: actor.UserID, ChatID: r.ChatID, ThreadID: r.ThreadID,
-		Title: r.TeaType, TeaType: r.TeaType, Format: defaultFormat, Status: domain.Preparing, Version: 1, StartedAt: &now}
+		Title: r.TeaType, TeaType: r.TeaType, Format: defaultFormat, Place: actor.DefaultPlace, Status: domain.Preparing, Version: 1, StartedAt: &now}
 	if err := tx.CreateSession(ctx, &session); err != nil {
 		if errors.Is(err, ErrConflict) {
 			return "У вас уже есть активное чаепитие здесь", nil

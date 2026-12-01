@@ -15,7 +15,7 @@ import (
 	sessionapp "github.com/Exevald/puernetes/internal/sessions/app"
 )
 
-func Webhook(secret string, service *identity.Service, client *telegram.Client, log *slog.Logger, sessions ...*sessionapp.Service) http.Handler {
+func Webhook(secret string, service *identity.Service, client *telegram.Client, log *slog.Logger, metrics *Metrics, sessions ...*sessionapp.Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Telegram-Bot-Api-Secret-Token")), []byte(secret)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -33,9 +33,11 @@ func Webhook(secret string, service *identity.Service, client *telegram.Client, 
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
+		started := time.Now()
 		result, err := processTelegramUpdate(r.Context(), service, sessions, update)
+		defer func() { metrics.RecordUpdate(messageTime(update), update.Callback != nil, time.Since(started), err) }()
 		if err != nil {
-			log.Error("processing Telegram update failed", "operation", "webhook_update", "error", err)
+			log.Error("processing Telegram update failed", "operation", "webhook_update", "correlation_id", update.UpdateID, "error", err)
 			http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 			return
 		}
@@ -44,7 +46,7 @@ func Webhook(secret string, service *identity.Service, client *telegram.Client, 
 	})
 }
 
-func Poll(ctx context.Context, service *identity.Service, client *telegram.Client, log *slog.Logger, sessions ...*sessionapp.Service) {
+func Poll(ctx context.Context, service *identity.Service, client *telegram.Client, log *slog.Logger, metrics *Metrics, sessions ...*sessionapp.Service) {
 	var offset int64
 	for ctx.Err() == nil {
 		updates, err := client.GetUpdates(ctx, offset)
@@ -57,16 +59,26 @@ func Poll(ctx context.Context, service *identity.Service, client *telegram.Clien
 			continue
 		}
 		for _, update := range updates {
+			started := time.Now()
 			result, err := processTelegramUpdate(ctx, service, sessions, update)
 			if err != nil {
-				log.Error("processing Telegram update failed", "operation", "poll_update", "error", err)
+				metrics.RecordUpdate(messageTime(update), update.Callback != nil, time.Since(started), err)
+				log.Error("processing Telegram update failed", "operation", "poll_update", "correlation_id", update.UpdateID, "error", err)
 				pause(ctx, time.Second)
 				break
 			}
 			acknowledge(ctx, client, result, log)
+			metrics.RecordUpdate(messageTime(update), update.Callback != nil, time.Since(started), nil)
 			offset = update.UpdateID + 1
 		}
 	}
+}
+
+func messageTime(update telegram.Update) int64 {
+	if update.Message != nil {
+		return update.Message.Date
+	}
+	return 0
 }
 
 func processTelegramUpdate(ctx context.Context, identityService *identity.Service, sessions []*sessionapp.Service, update telegram.Update) (identity.Result, error) {

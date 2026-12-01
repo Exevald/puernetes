@@ -16,9 +16,10 @@ import (
 const MaxMessageBytes = identity.MaxMessageBytes
 
 type Client struct {
-	http    *http.Client
-	baseURL string
-	token   string
+	http     *http.Client
+	baseURL  string
+	token    string
+	observer func(bool)
 }
 
 func NewClient(token string, httpClient *http.Client, baseURL string) *Client {
@@ -30,6 +31,8 @@ func NewClient(token string, httpClient *http.Client, baseURL string) *Client {
 	}
 	return &Client{http: httpClient, baseURL: baseURL, token: token}
 }
+
+func (c *Client) SetCallObserver(observer func(bool)) { c.observer = observer }
 
 type User = identity.User
 type Chat = identity.Chat
@@ -62,7 +65,12 @@ type envelope struct {
 	} `json:"parameters"`
 }
 
-func (c *Client) call(ctx context.Context, method string, input, output any) error {
+func (c *Client) call(ctx context.Context, method string, input, output any) (callErr error) {
+	defer func() {
+		if c.observer != nil {
+			c.observer(callErr == nil)
+		}
+	}()
 	body, err := json.Marshal(input)
 	if err != nil {
 		return fmt.Errorf("encode Telegram request: %w", err)
@@ -200,10 +208,14 @@ func (c *Client) SetCommands(ctx context.Context) error {
 		Command     string `json:"command"`
 		Description string `json:"description"`
 	}{{"help", "Доступные команды"}, {"start", "Начать в личном чате"}, {"settings", "Личные настройки"},
+		{"subscribe", "Личные подписки"}, {"privacy", "Личные данные"}, {"export", "Экспорт данных"}, {"delete", "Удаление данных"},
 		{"shu", "Начать шу"}, {"tea", "Начать чаепитие"}, {"now", "Текущие чаепития"},
+		{"stats", "Статистика группы"}, {"status", "Состояние группы"},
 		{"request", "Попросить заварить"}, {"repeat", "Повторить прошлое"}, {"ready", "Чай готов"},
 		{"schedule", "Запланированные чаепития"}, {"settea", "Выбрать чай"}, {"time", "Изменить время"},
 		{"place", "Изменить место"}, {"capacity", "Число мест"}, {"format", "Формат чаепития"},
 		{"timer", "Чайный таймер"}, {"timerpreset", "Пресет воды"}, {"notify", "Групповое READY"}, {"quiet", "Тихие часы"},
+		{"timezone", "Часовой пояс группы"}, {"groupplace", "Место по умолчанию"},
+		{"dmflag", "Личные уведомления группы"}, {"retention", "Срок хранения"}, {"role", "Роль участника"},
 		{"finish", "Завершить чаепитие"}, {"cancel", "Отменить чаепитие"}}}, nil)
 }

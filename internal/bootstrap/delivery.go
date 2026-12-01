@@ -34,20 +34,20 @@ func deliverOne(ctx context.Context, store *postgres.OutboundStore, client *tele
 	cancel()
 	if err == nil {
 		if err := store.Finish(ctx, item, "SENT", 0, ""); err != nil {
-			log.Error("outbound completion failed", "operation", "telegram_delivery", "error", err)
+			log.Error("outbound completion failed", "operation", "telegram_delivery", "outbound_id", item.ID, "error", err)
 		}
 		return
 	}
 	var apiErr *telegram.APIError
 	if errors.As(err, &apiErr) && apiErr.MigrateChatID != 0 {
 		if migrationErr := store.MigrateChat(ctx, item, apiErr.MigrateChatID); migrationErr != nil {
-			log.Error("chat migration failed", "operation", "telegram_delivery", "error", migrationErr)
+			log.Error("chat migration failed", "operation", "telegram_delivery", "outbound_id", item.ID, "error", migrationErr)
 		}
 		return
 	}
 	if errors.As(err, &apiErr) && apiErr.Code == 403 {
 		if markErr := store.MarkUnreachable(ctx, item.ChatID); markErr != nil {
-			log.Error("DM suppression failed", "operation", "telegram_delivery", "error", markErr)
+			log.Error("DM suppression failed", "operation", "telegram_delivery", "outbound_id", item.ID, "error", markErr)
 		}
 		_ = store.Finish(ctx, item, "FAILED", 0, "recipient unavailable")
 		return
@@ -68,7 +68,7 @@ func deliverOne(ctx context.Context, store *postgres.OutboundStore, client *tele
 		delay = 5 * time.Minute
 	}
 	if err := store.Finish(ctx, item, "PENDING", delay, "temporary delivery failure"); err != nil {
-		log.Error("outbound retry update failed", "operation", "telegram_delivery", "error", err)
+		log.Error("outbound retry update failed", "operation", "telegram_delivery", "outbound_id", item.ID, "error", err)
 	}
 }
 

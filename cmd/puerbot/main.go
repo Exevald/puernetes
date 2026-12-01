@@ -53,15 +53,21 @@ func run(args []string) error {
 	}
 	defer pool.Close()
 	defer func() { stop(); workers.Wait() }()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		bootstrap.Retention(ctx, postgres.NewRetentionStore(pool), log, time.Now)
+	}()
 	var webhook http.Handler
+	metrics := &bootstrap.Metrics{}
 	if cfg.TelegramMode != "off" {
-		webhook, err = startTelegram(ctx, cfg, pool, log, &workers)
+		webhook, err = startTelegram(ctx, cfg, pool, log, metrics, &workers)
 		if err != nil {
 			return err
 		}
 	}
 	log.Info("starting HTTP server", "addr", cfg.HTTPAddr)
-	return bootstrap.Serve(ctx, cfg.HTTPAddr, bootstrap.Handler(pool, webhook), log)
+	return bootstrap.Serve(ctx, cfg.HTTPAddr, bootstrap.Handler(pool, webhook, metrics.Handler(pool)), log)
 }
 
 func requeueJob(id string) error {
@@ -82,8 +88,9 @@ func requeueJob(id string) error {
 	return postgres.NewCardStore(pool).RequeueFailed(ctx, id)
 }
 
-func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, log *slog.Logger, workers *sync.WaitGroup) (http.Handler, error) {
+func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, log *slog.Logger, metrics *bootstrap.Metrics, workers *sync.WaitGroup) (http.Handler, error) {
 	client := telegram.NewClient(cfg.TelegramToken, nil, "")
+	client.SetCallObserver(metrics.RecordTelegramCall)
 	setupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	me, err := client.GetMe(setupCtx)
 	cancel()
@@ -114,16 +121,20 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	commandCancel()
 	var webhook http.Handler
 	if cfg.TelegramMode == "webhook" {
-		webhook = bootstrap.Webhook(cfg.WebhookSecret, service, client, log, sessions)
+		webhook = bootstrap.Webhook(cfg.WebhookSecret, service, client, log, metrics, sessions)
 	} else {
 		workers.Add(1)
-		go func() { defer workers.Done(); bootstrap.Poll(ctx, service, client, log, sessions) }()
+		go func() { defer workers.Done(); bootstrap.Poll(ctx, service, client, log, metrics, sessions) }()
 	}
 	workers.Add(1)
 	go func() { defer workers.Done(); bootstrap.Deliver(ctx, postgres.NewOutboundStore(pool), client, log) }()
 	cardStore := postgres.NewCardStore(pool)
-	workers.Add(2)
+	workers.Add(3)
 	go func() { defer workers.Done(); bootstrap.Cards(ctx, cardStore, client, log) }()
 	go func() { defer workers.Done(); bootstrap.Timers(ctx, cardStore, log, time.Now, client) }()
+	go func() {
+		defer workers.Done()
+		bootstrap.Notifications(ctx, postgres.NewNotificationStore(pool), client, log)
+	}()
 	return webhook, nil
 }

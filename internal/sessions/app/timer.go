@@ -54,7 +54,7 @@ func ParseTimer(value string) (TimerAction, error) {
 func timerKind(kind string) bool { return kind == timerWater || kind == "brew" || kind == "pour" }
 
 func ParseQuiet(value string) (enabled bool, start, end int, err error) {
-	if value == "off" {
+	if value == offValue {
 		return false, 0, 0, nil
 	}
 	parts := strings.Split(value, "-")

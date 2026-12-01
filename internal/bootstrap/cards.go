@@ -104,14 +104,17 @@ func deliverCard(ctx context.Context, store *postgres.CardStore, client *telegra
 		return err
 	}
 	if card.AppliedVersion >= card.Session.Version && card.Session.CardMessageID != 0 {
-		return nil
+		return store.QueueSubscribers(ctx, event, card.Session)
 	}
 	text, markup := renderSession(card)
 	messageID, err := publishCard(ctx, client, card.Session.ChatID, card.Session.ThreadID, card.Session.CardMessageID, text, markup)
 	if err != nil {
 		return err
 	}
-	return store.SaveSessionRef(ctx, event, messageID, card.Session.Version)
+	if err := store.SaveSessionRef(ctx, event, messageID, card.Session.Version); err != nil {
+		return err
+	}
+	return store.QueueSubscribers(ctx, event, card.Session)
 }
 
 func publishCard(ctx context.Context, client *telegram.Client, chatID, threadID, messageID int64, text string, markup *telegram.Markup) (int64, error) {

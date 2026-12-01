@@ -17,6 +17,9 @@ func Handler(db Pinger, webhook ...http.Handler) http.Handler {
 	if len(webhook) > 0 && webhook[0] != nil {
 		mux.Handle("POST /telegram/webhook", webhook[0])
 	}
+	if len(webhook) > 1 && webhook[1] != nil {
+		mux.Handle("GET /metrics", webhook[1])
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))

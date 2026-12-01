@@ -126,7 +126,7 @@ func ParseLocalTime(value string, now time.Time, zone *time.Location) (time.Time
 }
 
 func ParseCapacity(value string) (*int, error) {
-	if value == "off" {
+	if value == offValue {
 		return nil, nil
 	}
 	n, err := strconv.Atoi(value)

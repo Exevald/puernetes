@@ -30,9 +30,11 @@ type Result struct {
 }
 
 const (
-	privateChat  = "private"
-	leftStatus   = "left"
-	kickedStatus = "kicked"
+	privateChat        = "private"
+	leftStatus         = "left"
+	kickedStatus       = "kicked"
+	staleSettingButton = "Кнопка устарела"
+	noGroupAccess      = "Нет доступа к этой группе"
 )
 
 func New(store Store, botID int64, allowed map[int64]int64, zone string, checker ...MemberChecker) *Service {
@@ -60,15 +62,16 @@ func (s *Service) bootstrapWorkspace(ctx context.Context, chatID, adminID int64)
 		return fmt.Errorf("bootstrap transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	workspaceID, found, err := tx.Workspace(ctx, chatID, true)
+	_, found, err := tx.Workspace(ctx, chatID, true)
 	if err != nil {
 		return fmt.Errorf("bootstrap workspace: %w", err)
 	}
-	if !found {
-		workspaceID, err = tx.CreateWorkspace(ctx, chatID, s.zone)
-		if err != nil {
-			return fmt.Errorf("bootstrap workspace: %w", err)
-		}
+	if found {
+		return tx.Commit(ctx)
+	}
+	workspaceID, err := tx.CreateWorkspace(ctx, chatID, s.zone)
+	if err != nil {
+		return fmt.Errorf("bootstrap workspace: %w", err)
 	}
 	userID, err := tx.BootstrapUser(ctx, adminID)
 	if err != nil {
@@ -175,7 +178,7 @@ func (s *Service) groupMessage(ctx context.Context, tx Tx, updateID int64, msg M
 	case "/help":
 		return s.enqueue(ctx, tx, updateID, "help", SendMessageRequest{
 			ChatID: msg.Chat.ID, MessageThreadID: msg.MessageThreadID,
-			Text: "🍵 /shu — начать шу; /tea [чай] — начать чаепитие; /tea в HH:MM — запланировать; /now — текущие; /schedule — запланированные; /request [чай] — найти мастера; /repeat — повторить прошлое. Мастер: /ready, /finish, /cancel, /settea, /time, /place, /capacity, /format, /timer 5m, /timer brew 2m, /timer pour 30s. Администратор: /timerpreset, /notify, /quiet. /settings — личные настройки.",
+			Text: "🍵 /shu — начать шу; /tea [чай] — начать чаепитие; /tea в HH:MM — запланировать; /now — текущие; /schedule — запланированные; /stats [today|week|month], /status — статистика; /request [чай] — найти мастера; /repeat — повторить прошлое. Мастер: /ready, /finish, /cancel, /settea, /time, /place, /capacity, /format, /timer 5m, /timer brew 2m, /timer pour 30s. Администратор: /timerpreset, /notify, /quiet, /timezone, /groupplace, /dmflag, /retention, /role. Личные настройки: /settings, /subscribe, /privacy.",
 		})
 	case "/settings", "/start":
 		hint := "Личные настройки доступны в личном чате бота: /settings."
@@ -194,13 +197,35 @@ func (s *Service) privateCommand(ctx context.Context, tx Tx, updateID int64, use
 	switch command(msg.Text) {
 	case "/help":
 		return s.enqueue(ctx, tx, updateID, "help", SendMessageRequest{ChatID: msg.Chat.ID,
-			Text: "🍵 Команды: /start — начать, /settings — настройки, /help — справка."})
+			Text: "🍵 Команды: /start — начать, /settings — настройки, /subscribe — подписки, /privacy — данные, /export — экспорт, /delete — удаление, /help — справка."})
 	case "/start", "/settings":
 		req, err := s.settingsRequest(ctx, tx, userID, msg.Chat.ID)
 		if err != nil {
 			return err
 		}
 		return s.enqueue(ctx, tx, updateID, "settings", req)
+	case "/subscribe":
+		if args := strings.Fields(msg.Text); len(args) > 1 {
+			return s.subscriptionQuietCommand(ctx, tx, updateID, userID, msg.Chat.ID, args[1:])
+		}
+		req, err := s.subscriptionMenu(ctx, tx, userID, msg.Chat.ID)
+		if err != nil {
+			return err
+		}
+		return s.enqueue(ctx, tx, updateID, "subscribe", req)
+	case "/privacy":
+		return s.enqueue(ctx, tx, updateID, "privacy", SendMessageRequest{ChatID: msg.Chat.ID,
+			Text: "Бот хранит профиль, настройки, отклики и историю чаепитий. /export выгружает ваши данные в этот личный чат. /delete удаляет связь с Telegram и личные настройки после подтверждения; общая история остаётся обезличенной. Сообщения Telegram и внешние копии не удаляются этой командой."})
+	case "/export":
+		return s.exportData(ctx, tx, updateID, userID, msg.Chat.ID)
+	case "/delete":
+		id, err := tx.CreateDeleteRequest(ctx, userID)
+		if err != nil {
+			return err
+		}
+		return s.enqueue(ctx, tx, updateID, "delete_confirm", SendMessageRequest{ChatID: msg.Chat.ID,
+			Text:        "Удалить связь с Telegram и личные настройки? Общая история останется обезличенной. Подтвердите в течение 15 минут.",
+			ReplyMarkup: &Markup{InlineKeyboard: [][]Button{{{Text: "Подтвердить удаление", Data: "privacy:delete:" + id}}}}})
 	default:
 		return nil
 	}
@@ -240,19 +265,37 @@ func (s *Service) callback(ctx context.Context, tx Tx, updateID int64, cb Callba
 		cb.Message.Chat.ID != cb.From.ID || len(cb.Data) < 1 || len(cb.Data) > 64 || !utf8.ValidString(cb.Data) {
 		return "Кнопка недоступна", nil
 	}
+	if strings.HasPrefix(cb.Data, "privacy:delete:") {
+		id := strings.TrimPrefix(cb.Data, "privacy:delete:")
+		if _, err := uuid.Parse(id); err != nil {
+			return staleSettingButton, nil
+		}
+		deleted, err := tx.ConfirmDeleteRequest(ctx, id, cb.From.ID, cb.Message.Chat.ID)
+		if err != nil {
+			return "", err
+		}
+		if !deleted {
+			return "Запрос истёк или уже обработан", nil
+		}
+		return "Личные данные удалены", s.enqueue(ctx, tx, updateID, "delete_done", SendMessageRequest{ChatID: cb.Message.Chat.ID,
+			Text: "Личные данные удалены. Общая история обезличена; сообщения Telegram остаются в чатах."})
+	}
+	if strings.HasPrefix(cb.Data, "sub:") {
+		return s.subscriptionCallback(ctx, tx, updateID, cb, memberLeft)
+	}
 	workspaceID, enabled, valid := parseDMAction(cb.Data)
 	if !valid {
-		return "Кнопка устарела", nil
+		return staleSettingButton, nil
 	}
 	allowed, err := tx.CallbackMember(ctx, cb.From.ID, cb.Message.Chat.ID, workspaceID)
 	if err != nil {
 		return "", fmt.Errorf("check callback membership: %w", err)
 	}
 	if !allowed {
-		return "Нет доступа к этой группе", nil
+		return noGroupAccess, nil
 	}
 	if memberLeft {
-		return "Нет доступа к этой группе", tx.DeactivateMember(ctx, workspaceID, cb.From.ID)
+		return noGroupAccess, tx.DeactivateMember(ctx, workspaceID, cb.From.ID)
 	}
 	err = tx.SetDM(ctx, workspaceID, cb.From.ID, cb.Message.Chat.ID, enabled)
 	if err != nil {
@@ -309,6 +352,9 @@ func (s *Service) confirmedLeft(ctx context.Context, cb CallbackQuery) bool {
 		return false
 	}
 	workspaceID, _, valid := parseDMAction(cb.Data)
+	if strings.HasPrefix(cb.Data, "sub:") {
+		workspaceID, valid = subscriptionWorkspace(cb.Data)
+	}
 	if !valid {
 		return false
 	}

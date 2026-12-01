@@ -87,6 +87,7 @@ func (s *Service) adminSettingsCommand(ctx context.Context, tx Tx, updateID int6
 	cmd, arg := Command(msg.Text), arguments(msg.Text)
 	var version int64
 	var result string
+	var oldValue, newValue string
 	switch cmd {
 	case commandNotify:
 		if arg != "ready on" && arg != "ready off" {
@@ -98,6 +99,7 @@ func (s *Service) adminSettingsCommand(ctx context.Context, tx Tx, updateID int6
 		}
 		version, err = tx.SetReadyGroup(ctx, actor.WorkspaceID, enabled)
 		result = "Групповое READY: " + strings.TrimPrefix(arg, "ready ")
+		oldValue, newValue = fmt.Sprint(settings.ReadyGroup), fmt.Sprint(enabled)
 	case commandQuiet:
 		enabled, start, end, parseErr := ParseQuiet(arg)
 		if parseErr != nil {
@@ -108,6 +110,8 @@ func (s *Service) adminSettingsCommand(ctx context.Context, tx Tx, updateID int6
 		}
 		version, err = tx.SetQuietHours(ctx, actor.WorkspaceID, enabled, start, end)
 		result = "Тихие часы: " + arg
+		oldValue = fmt.Sprintf("%t:%d:%d", settings.QuietEnabled, settings.QuietStartMinute, settings.QuietEndMinute)
+		newValue = fmt.Sprintf("%t:%d:%d", enabled, start, end)
 	case commandTimerPreset:
 		parts := strings.Fields(arg)
 		if len(parts) != 2 || parts[0] != timerWater {
@@ -122,10 +126,14 @@ func (s *Service) adminSettingsCommand(ctx context.Context, tx Tx, updateID int6
 		}
 		version, err = tx.SetWaterPreset(ctx, actor.WorkspaceID, int(d.Seconds()))
 		result = fmt.Sprintf("Таймер воды: %s", d)
+		oldValue, newValue = fmt.Sprint(settings.WaterPresetSeconds), fmt.Sprint(int(d.Seconds()))
 	default:
 		return ErrSyntax
 	}
 	if err != nil {
+		return err
+	}
+	if err := tx.AuditSetting(ctx, actor.WorkspaceID, actor.UserID, "", cmd, oldValue, newValue); err != nil {
 		return err
 	}
 	if err := tx.Event(ctx, "WorkspaceNotificationChanged", actor.WorkspaceID, actor.WorkspaceID, version, strconv.FormatInt(updateID, 10), s.now().UTC()); err != nil {

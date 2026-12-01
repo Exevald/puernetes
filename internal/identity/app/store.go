@@ -25,6 +25,12 @@ type Tx interface {
 	CallbackMember(context.Context, int64, int64, string) (bool, error)
 	DeactivateMember(context.Context, string, int64) error
 	SetDM(context.Context, string, int64, int64, bool) error
+	Subscription(context.Context, string, string) (Subscription, error)
+	ToggleSubscription(context.Context, string, string, string, string) error
+	SetSubscriptionQuiet(context.Context, string, string, bool, int, int) error
+	ExportPersonalData(context.Context, string) (string, error)
+	CreateDeleteRequest(context.Context, string) (string, error)
+	ConfirmDeleteRequest(context.Context, string, int64, int64) (bool, error)
 	UserID(context.Context, int64) (string, error)
 	SetWorkspaceEnabled(context.Context, string, bool) error
 	Enqueue(context.Context, int64, int64, string, string, int64, int64, []byte) error
@@ -35,4 +41,13 @@ type Setting struct {
 	Title       string
 	ChatID      int64
 	DMOptIn     bool
+}
+
+type Subscription struct {
+	WorkspaceID, Title   string
+	ChatID               int64
+	DMOptIn, Paused      bool
+	Events, Categories   []string
+	QuietEnabled         bool
+	QuietStart, QuietEnd int
 }
