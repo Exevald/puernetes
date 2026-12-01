@@ -12,8 +12,11 @@ type Pinger interface {
 	Ping(context.Context) error
 }
 
-func Handler(db Pinger) http.Handler {
+func Handler(db Pinger, webhook ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	if len(webhook) > 0 && webhook[0] != nil {
+		mux.Handle("POST /telegram/webhook", webhook[0])
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))

@@ -36,3 +36,43 @@ func TestParse(t *testing.T) {
 		})
 	}
 }
+
+func TestTelegramConfig(t *testing.T) {
+	base := map[string]string{
+		"DATABASE_URL":       "postgres://user@localhost/tea",
+		"TELEGRAM_MODE":      "polling",
+		"TELEGRAM_BOT_TOKEN": "test-token",
+		"ALLOWED_CHAT_IDS":   "-1001234567890",
+		"BOOTSTRAP_ADMINS":   "-1001234567890:123456789",
+	}
+	parse := func(env map[string]string) (Config, error) {
+		return Parse(func(key string) (string, bool) { value, ok := env[key]; return value, ok })
+	}
+	cfg, err := parse(base)
+	if err != nil || cfg.AllowedChats[-1001234567890] != 123456789 {
+		t.Fatalf("got config=%+v err=%v", cfg, err)
+	}
+	for _, tt := range []struct{ key, value string }{
+		{"TELEGRAM_MODE", "invalid"},
+		{"TELEGRAM_BOT_TOKEN", ""},
+		{"ALLOWED_CHAT_IDS", "bad"},
+		{"BOOTSTRAP_ADMINS", "-1001234567890:0"},
+	} {
+		env := make(map[string]string, len(base))
+		for key, value := range base {
+			env[key] = value
+		}
+		env[tt.key] = tt.value
+		if _, err := parse(env); err == nil || strings.Contains(err.Error(), "test-token") {
+			t.Fatalf("%s: expected safe validation error, got %v", tt.key, err)
+		}
+	}
+	webhook := make(map[string]string, len(base))
+	for key, value := range base {
+		webhook[key] = value
+	}
+	webhook["TELEGRAM_MODE"] = "webhook"
+	if _, err := parse(webhook); err == nil {
+		t.Fatal("webhook without secret accepted")
+	}
+}

@@ -11,7 +11,7 @@ run = "docker-compose up -d --wait db"
 
 [tasks.migrate]
 description = "Apply migrations to DATABASE_URL"
-run = "go run ./cmd/puerbot migrate"
+run = "TELEGRAM_MODE=off go run ./cmd/puerbot migrate"
 
 [tasks.dev]
 description = "Start local database, migrate, and run the health service"

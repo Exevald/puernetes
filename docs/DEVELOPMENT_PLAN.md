@@ -78,8 +78,9 @@ flowchart TD
     WEB[Mini App - optional] --> API[HTTP API]
     TGA --> UC[Application use cases]
     API --> UC
-    UC --> DOM[Domain modules]
-    DOM --> DB[(PostgreSQL)]
+    UC --> PG[PostgreSQL adapter]
+    PG --> DB[(PostgreSQL)]
+    UC -. only for actual invariants .-> DOM[Domain model]
     UC --> OB[(Transactional outbox)]
     DB --> W[Durable scheduler and worker]
     OB --> W
@@ -109,7 +110,7 @@ flowchart TD
 | `agent` | Intent extraction, сомелье, вызов разрешённых use cases. |
 | `integrations` | Telegram, LLM, email, Microsoft Graph, Google Calendar; внешние протоколы. |
 
-Домен не импортирует Telegram SDK, PostgreSQL и LLM SDK. Application слой координирует use cases, транзакции и права. Адаптеры реализуют только необходимые интерфейсы. Не создавать общий универсальный repository/framework заранее. Модули не должны циклически зависеть друг от друга.
+Домен не импортирует Telegram SDK, PostgreSQL и LLM SDK. Application слой координирует use cases, транзакции и права. Адаптеры реализуют только необходимые интерфейсы. Модель domain добавлять только при реальных инвариантах; для текущей identity достаточно `app/` и PostgreSQL-адаптера. SQL хранить именованными константами внутри PostgreSQL-адаптера. Не создавать общий универсальный repository/framework заранее. Модули не должны циклически зависеть друг от друга.
 
 ### 2.3. Структура репозитория (целевая, создавать по мере необходимости)
 
@@ -231,30 +232,30 @@ erDiagram
     TEA_SESSION ||--o{ INCIDENT : relates
 ```
 
-Основные таблицы и инварианты (реализовывать миграциями соответствующего этапа):
+Основные таблицы и инварианты (реализовывать миграциями соответствующего этапа): все имена таблиц приложения в единственном числе; одна новая таблица вместе с её индексами и ограничениями — одна нумерованная Goose-миграция. `goose_db_version` управляется Goose. Уже применённую в общем окружении миграцию не переписывать.
 
 | Таблица | Поля / ограничения |
 |---|---|
-| `workspaces` | ID, tg_chat_id unique, timezone, settings, default place/topic, enabled. |
-| `users` | ID, tg_user_id unique, display_name, private_chat_id nullable, dm_enabled, timestamps. |
-| `memberships` | workspace_id, user_id, role, status; unique pair. Членство и роль проверяются сервером. |
-| `tea_sessions` | workspace_id, organizer_id, title, tea_id nullable, tea_type nullable, status, planned_at, preparing_at, brewed_at, ready_at, completed_at, version, format, location, source message id/topic, card ref, capacity nullable, scheduled_start/end nullable, schedule_id and occurrence_key nullable. |
-| `participations` | session_id + member_id unique, RSVP, reservation state, reserved_at, expected_at nullable, attendance nullable, confirmed_at. |
-| `timer_jobs` | due_at, kind, payload, logical_key unique, status, attempt, lease_until, generation, last_error. |
-| `telegram_updates` | bot scope + update_id unique, processing outcome; TTL/cleanup. |
-| `outbox_events` | ID, workspace_id, aggregate_id/version, event type/schema version, payload, created_at, delivery state. |
-| `delivery_attempts` | event/job, recipient, purpose, dedupe key, status, attempts, provider message id nullable. |
-| `teas` | workspace_id, title, type, tags, year, description, availability (`AVAILABLE/UNAVAILABLE/ARCHIVED`), version. |
-| `schedules` | workspace_id, organizer, local start, timezone, recurrence, duration, capacity, version, enabled. |
-| `schedule_exceptions` | schedule_id, occurrence_key unique, skip/reschedule overrides. |
-| `email_addresses` | user_id, verified email, verified_at, consent flags; verification token hash/expiry in separate record. |
-| `calendar_connections` | member_id, provider, external account/calendar ID, encrypted tokens, scopes, status, consent_at. |
+| `workspace` | ID, tg_chat_id unique, timezone, settings, default place/topic, enabled. |
+| `app_user` | ID, tg_user_id unique, display_name, private_chat_id nullable, dm_enabled, timestamps. |
+| `membership` | workspace_id, user_id, role, status; unique pair. Членство и роль проверяются сервером. |
+| `tea_session` | workspace_id, organizer_id, title, tea_id nullable, tea_type nullable, status, planned_at, preparing_at, brewed_at, ready_at, completed_at, version, format, location, source message id/topic, card ref, capacity nullable, scheduled_start/end nullable, schedule_id and occurrence_key nullable. |
+| `participation` | session_id + member_id unique, RSVP, reservation state, reserved_at, expected_at nullable, attendance nullable, confirmed_at. |
+| `timer_job` | due_at, kind, payload, logical_key unique, status, attempt, lease_until, generation, last_error. |
+| `telegram_update` | bot scope + update_id unique, processing outcome; TTL/cleanup. |
+| `outbox_event` | ID, workspace_id, aggregate_id/version, event type/schema version, payload, created_at, delivery state. |
+| `delivery_attempt` | event/job, recipient, purpose, dedupe key, status, attempts, provider message id nullable. |
+| `tea` | workspace_id, title, type, tags, year, description, availability (`AVAILABLE/UNAVAILABLE/ARCHIVED`), version. |
+| `schedule` | workspace_id, organizer, local start, timezone, recurrence, duration, capacity, version, enabled. |
+| `schedule_exception` | schedule_id, occurrence_key unique, skip/reschedule overrides. |
+| `email_address` | user_id, verified email, verified_at, consent flags; verification token hash/expiry in separate record. |
+| `calendar_connection` | member_id, provider, external account/calendar ID, encrypted tokens, scopes, status, consent_at. |
 | `calendar_sync` | session_id + member_id unique, selected delivery mode, stable UID, provider event ID nullable, desired/applied revision, sync state, error. |
-| `polls`, `poll_options`, `poll_votes` | Голосование, варианты, голос участника; ограничение повторного голоса. |
-| `tea_reviews` | session_id, member_id, tea_id, rating, tags, note; unique session/member. |
-| `purchases`, `purchase_items`, `contributions` | Стоимость, количество, взносы, статусы и журнал исправлений. |
-| `subscriptions` | member_id, event types/categories, delivery channel, quiet hours, pause_until. |
-| `achievements`, `user_achievements`, `incidents` | Версия правил, уникальная выдача, события и факты. |
+| `poll`, `poll_option`, `poll_vote` | Голосование, варианты, голос участника; ограничение повторного голоса. |
+| `tea_review` | session_id, member_id, tea_id, rating, tags, note; unique session/member. |
+| `purchase`, `purchase_item`, `contribution` | Стоимость, количество, взносы, статусы и журнал исправлений. |
+| `subscription` | member_id, event types/categories, delivery channel, quiet hours, pause_until. |
+| `achievement`, `user_achievement`, `incident` | Версия правил, уникальная выдача, события и факты. |
 | `audit_log` | actor, workspace, operation, resource, reason, timestamp, safe change summary. Не хранить секреты. |
 
 Для ресурсов внутри группы использовать составные FK или эквивалентные ограничения, исключающие ссылку на сущность чужого workspace. SQL-запросы всегда ограничивать scope, в том числе по ID, полученным из callback.
@@ -301,7 +302,7 @@ Envelope: `event_id`, `type`, `schema_version`, `workspace_id`, `aggregate_id`, 
 - [ ] `E0-06` Ввести time/clock abstraction в местах с таймерами; fake Telegram transport и PostgreSQL integration test fixture. Проверить shutdown и отсутствие утечек goroutine.
 - [x] `E0-07` Добавить ADR-001 (архитектура), ADR-002 (доставка задач и outbox), ADR-003 (приватность Telegram), README и шаблон runbook.
 
-Статус `E0-06`: проверка shutdown и PostgreSQL integration fixture сделаны; fake Telegram transport и clock для таймеров добавляются с первым потребителем на этапах 1 и 3. Удалённый запуск CI и production backup/restore ещё не проверены.
+Статус `E0-06`: проверка shutdown, PostgreSQL integration fixture и fake Telegram transport сделаны; clock для таймеров нужен с первым таймером на этапе 3. Удалённый запуск CI и production backup/restore ещё не проверены.
 
 Минимальные настройки: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_MODE=polling|webhook`, `ALLOWED_CHAT_IDS`, `DATABASE_URL`, `DEFAULT_TIMEZONE`, `LOG_LEVEL`, `HTTP_ADDR`, `TELEGRAM_WEBHOOK_SECRET` (для webhook). Secrets — через окружение/secret store. В CI настоящие Telegram токены не требуются.
 
@@ -311,13 +312,15 @@ Envelope: `event_id`, `type`, `schema_version`, `workspace_id`, `aggregate_id`, 
 
 ### 5.1. Требования и задачи
 
-- [ ] `E1-01` Реализовать узкий Telegram adapter: получение updates, `sendMessage`, `editMessageText`, `answerCallbackQuery`, регистрация команд. Ограничения API учитывать в renderer: escape HTML/Markdown, длины текста и callback payload (1–64 байта), fallback при слишком длинном тексте.
+- [x] `E1-01` Реализовать узкий Telegram adapter: получение updates, `sendMessage`, `editMessageText`, `answerCallbackQuery`, регистрация команд. Ограничения API учитывать в renderer: escape HTML/Markdown, длины текста и callback payload (1–64 байта), fallback при слишком длинном тексте.
 - [ ] `E1-02` Зарегистрировать бота через BotFather вручную; использовать отдельного тестового бота и тестовую группу. Для автономного MVP требуется доступ к обычным сообщениям: владелец вручную отключает Privacy Mode в BotFather и при необходимости повторно добавляет бота; проверить в тестовой группе. Перед включением сообщить участникам о правилах обработки и внешнем LLM, если он используется. Не требовать admin без необходимости.
-- [ ] `E1-03` Реализовать приём update: allowlist групп, защита webhook `X-Telegram-Bot-Api-Secret-Token` при webhook, ограничение body, durable dedupe update_id. Polling подтверждает offset после сохранения результата или надёжной постановки обработки; при падении повтор безопасен.
-- [ ] `E1-04` Реализовать workspace, user, membership и роли. Первого администратора назначать явно конфигурацией/bootstrap, не выдавать права произвольному `/start`. Проверять членство/активность по известным взаимодействиям и доступным Telegram данным; при необходимости администратор подтверждает доступ. Не предполагать, что Bot API даёт полный список участников группы.
-- [ ] `E1-05` `/start` в личке: приветствие, выбор доступной группы, opt-in DM. `/help` и `/settings` доступны без LLM. `/start` не подписывает на массовые уведомления автоматически. Если пользователь не запускал бота, не пытаться писать ему первым; показывать ссылку на личный чат.
+- [x] `E1-03` Реализовать приём update: allowlist групп, защита webhook `X-Telegram-Bot-Api-Secret-Token` при webhook, ограничение body, durable dedupe update_id. Polling подтверждает offset после сохранения результата или надёжной постановки обработки; при падении повтор безопасен.
+- [x] `E1-04` Реализовать workspace, user, membership и роли. Первого администратора назначать явно конфигурацией/bootstrap, не выдавать права произвольному `/start`. Проверять членство/активность по известным взаимодействиям и доступным Telegram данным; при необходимости администратор подтверждает доступ. Не предполагать, что Bot API даёт полный список участников группы.
+- [x] `E1-05` `/start` в личке: приветствие, выбор доступной группы, opt-in DM. `/help` и `/settings` доступны без LLM. `/start` не подписывает на массовые уведомления автоматически. Если пользователь не запускал бота, не пытаться писать ему первым; показывать ссылку на личный чат.
 - [ ] `E1-06` Роутинг команд и callbacks; короткий непрозрачный callback token или компактный формат с ресурсом/действием. Проверять актуальность карточки, actor и scope; ACK callback быстро, затем обновление карточки. Форумные темы сохранять через `message_thread_id`, если включены.
-- [ ] `E1-07` Обработать блокировку бота пользователем, удаление из группы, миграцию group → supergroup, ошибки API, 429 с retry_after. Не спамить повторными ошибками. Не отвечать на собственные сообщения и сообщения других ботов по умолчанию.
+- [x] `E1-07` Обработать блокировку бота пользователем, удаление из группы, миграцию group → supergroup, ошибки API, 429 с retry_after. Не спамить повторными ошибками. Не отвечать на собственные сообщения и сообщения других ботов по умолчанию.
+
+Программная часть E1-01, E1-03–05, E1-07 реализована и проверяется fake Telegram transport и PostgreSQL integration tests. 01.12.2026 проведён smoke test с отдельным ботом и тестовой группой: polling стартовал, `/help` и групповой `/start` дали ответы, личный `/start` показал одну группу без автоматического DM opt-in; исходящие операции получили `SENT` в БД. E1-02 остаётся открытой: `getMe.can_read_all_group_messages=false`, доступ к обычным сообщениям и настройка Privacy Mode для автономного сценария ещё не подтверждены. E1-06 реализует маршрутизацию, проверку actor/scope, ACK, обновление карточки настроек и сохранение forum thread; проверка версии старой карточки остаётся для карточек чаепитий этапа 2. Тексты этапа 1 отправляются как plain text, без HTML/Markdown parse mode.
 
 ### 5.2. Сценарий
 

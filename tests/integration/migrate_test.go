@@ -55,4 +55,29 @@ func TestMigrateEmptyDatabaseAndRepeat(t *testing.T) {
 	if !exists {
 		t.Fatal("Goose version table was not created")
 	}
+	rows, err := db.QueryContext(ctx, `SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		got[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"app_user", "goose_db_version", "membership", "telegram_chat_alias", "telegram_outbound", "telegram_update", "workspace"}
+	if len(got) != len(want) {
+		t.Fatalf("unexpected tables: %v", got)
+	}
+	for _, name := range want {
+		if !got[name] {
+			t.Fatalf("missing table %s: %v", name, got)
+		}
+	}
 }

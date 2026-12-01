@@ -18,6 +18,10 @@ type Config struct {
 	HTTPAddr        string
 	DefaultTimezone string
 	LogLevel        slog.Level
+	TelegramMode    string
+	TelegramToken   string
+	WebhookSecret   string
+	AllowedChats    map[int64]int64 // chat ID -> bootstrap administrator Telegram user ID
 }
 
 func Load() (Config, error) {
@@ -35,6 +39,10 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 		DatabaseURL:     get("DATABASE_URL", ""),
 		HTTPAddr:        get("HTTP_ADDR", ":8080"),
 		DefaultTimezone: get("DEFAULT_TIMEZONE", "Europe/Moscow"),
+		TelegramMode:    strings.ToLower(get("TELEGRAM_MODE", "off")),
+		TelegramToken:   get("TELEGRAM_BOT_TOKEN", ""),
+		WebhookSecret:   get("TELEGRAM_WEBHOOK_SECRET", ""),
+		AllowedChats:    make(map[int64]int64),
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
@@ -65,5 +73,59 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("LOG_LEVEL must be debug, info, warn, or error")
 	}
+	switch cfg.TelegramMode {
+	case "off":
+		return cfg, nil
+	case "polling", "webhook":
+	default:
+		return Config{}, errors.New("TELEGRAM_MODE must be off, polling, or webhook")
+	}
+	if cfg.TelegramToken == "" {
+		return Config{}, errors.New("TELEGRAM_BOT_TOKEN is required when Telegram is enabled")
+	}
+	if cfg.TelegramMode == "webhook" && !validWebhookSecret(cfg.WebhookSecret) {
+		return Config{}, errors.New("TELEGRAM_WEBHOOK_SECRET must be 1-256 ASCII letters, digits, underscore, or hyphen")
+	}
+	chatIDs := strings.Split(get("ALLOWED_CHAT_IDS", ""), ",")
+	admins := make(map[int64]int64)
+	for _, entry := range strings.Split(get("BOOTSTRAP_ADMINS", ""), ",") {
+		parts := strings.Split(strings.TrimSpace(entry), ":")
+		if len(parts) != 2 {
+			return Config{}, errors.New("BOOTSTRAP_ADMINS must contain chat_id:user_id pairs")
+		}
+		chatID, err1 := strconv.ParseInt(parts[0], 10, 64)
+		userID, err2 := strconv.ParseInt(parts[1], 10, 64)
+		if err1 != nil || err2 != nil || chatID == 0 || userID <= 0 {
+			return Config{}, errors.New("BOOTSTRAP_ADMINS has an invalid ID")
+		}
+		admins[chatID] = userID
+	}
+	for _, entry := range chatIDs {
+		chatID, err2 := strconv.ParseInt(strings.TrimSpace(entry), 10, 64)
+		if err2 != nil || chatID == 0 {
+			return Config{}, errors.New("ALLOWED_CHAT_IDS has an invalid ID")
+		}
+		adminID, ok := admins[chatID]
+		if !ok {
+			return Config{}, errors.New("every allowed chat needs a BOOTSTRAP_ADMINS entry")
+		}
+		cfg.AllowedChats[chatID] = adminID
+	}
+	if len(cfg.AllowedChats) != len(admins) {
+		return Config{}, errors.New("BOOTSTRAP_ADMINS contains a chat outside ALLOWED_CHAT_IDS")
+	}
 	return cfg, nil
+}
+
+func validWebhookSecret(secret string) bool {
+	if len(secret) < 1 || len(secret) > 256 {
+		return false
+	}
+	for _, char := range secret {
+		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') &&
+			(char < '0' || char > '9') && char != '_' && char != '-' {
+			return false
+		}
+	}
+	return true
 }

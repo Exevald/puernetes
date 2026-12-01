@@ -1,1 +1,1 @@
-SQL migrations for Goose belong here. Migration 00001 is a baseline marker; the first business schema is introduced in stage 1.
+SQL migrations for Goose belong here. Migration 00001 is a baseline marker. Stage 1 uses one numbered creation migration per application table (00002–00007); names are singular. PostgreSQL indexes and constraints belong in the same migration as their table. Do not edit a migration already applied outside disposable local databases. Goose owns `goose_db_version`.

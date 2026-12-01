@@ -4,14 +4,20 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/Exevald/puernetes"
 	"github.com/Exevald/puernetes/internal/adapters/postgres"
+	"github.com/Exevald/puernetes/internal/adapters/telegram"
 	"github.com/Exevald/puernetes/internal/bootstrap"
 	"github.com/Exevald/puernetes/internal/config"
+	identity "github.com/Exevald/puernetes/internal/identity/app"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -32,6 +38,7 @@ func run(args []string) error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	var workers sync.WaitGroup
 	if args[0] == "migrate" {
 		return puernetes.Migrate(ctx, cfg.DatabaseURL)
 	}
@@ -40,6 +47,55 @@ func run(args []string) error {
 		return err
 	}
 	defer pool.Close()
+	defer func() { stop(); workers.Wait() }()
+	var webhook http.Handler
+	if cfg.TelegramMode != "off" {
+		webhook, err = startTelegram(ctx, cfg, pool, log, &workers)
+		if err != nil {
+			return err
+		}
+	}
 	log.Info("starting HTTP server", "addr", cfg.HTTPAddr)
-	return bootstrap.Serve(ctx, cfg.HTTPAddr, bootstrap.Handler(pool), log)
+	return bootstrap.Serve(ctx, cfg.HTTPAddr, bootstrap.Handler(pool, webhook), log)
+}
+
+func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, log *slog.Logger, workers *sync.WaitGroup) (http.Handler, error) {
+	client := telegram.NewClient(cfg.TelegramToken, nil, "")
+	setupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	me, err := client.GetMe(setupCtx)
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("identify Telegram bot: %w", err)
+	}
+	if cfg.TelegramMode == "polling" {
+		checkCtx, checkCancel := context.WithTimeout(ctx, 10*time.Second)
+		url, err := client.GetWebhookInfo(checkCtx)
+		checkCancel()
+		if err != nil {
+			return nil, fmt.Errorf("check Telegram webhook: %w", err)
+		}
+		if url != "" {
+			return nil, fmt.Errorf("polling cannot start while a Telegram webhook is active")
+		}
+	}
+	service := identity.New(postgres.NewIdentityStore(pool), me.ID, cfg.AllowedChats, cfg.DefaultTimezone, client)
+	service.SetBotUsername(me.Username)
+	if err := service.Bootstrap(ctx); err != nil {
+		return nil, err
+	}
+	commandCtx, commandCancel := context.WithTimeout(ctx, 10*time.Second)
+	if err := client.SetCommands(commandCtx); err != nil {
+		log.Warn("Telegram command registration failed", "operation", "set_commands", "error", err)
+	}
+	commandCancel()
+	var webhook http.Handler
+	if cfg.TelegramMode == "webhook" {
+		webhook = bootstrap.Webhook(cfg.WebhookSecret, service, client, log)
+	} else {
+		workers.Add(1)
+		go func() { defer workers.Done(); bootstrap.Poll(ctx, service, client, log) }()
+	}
+	workers.Add(1)
+	go func() { defer workers.Done(); bootstrap.Deliver(ctx, postgres.NewOutboundStore(pool), client, log) }()
+	return webhook, nil
 }
