@@ -53,7 +53,7 @@ func TestSessionBookingsAndRequest(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	service := sessionapp.New(adapterpostgres.NewSessionStore(pool), 777, func() time.Time { return now })
 	message := func(updateID, userID int64, cmd string) identity.Update {
-		return identity.Update{UpdateID: updateID, Message: &identity.Message{Chat: identity.Chat{ID: -2001, Type: "supergroup"},
+		return identity.Update{UpdateID: updateID, Message: &identity.Message{Chat: identity.Chat{ID: -2001, Type: groupType},
 			From: &identity.User{ID: userID, FirstName: fmt.Sprintf("Member%d", userID)}, Text: cmd}}
 	}
 	for _, u := range []identity.Update{message(1, 11, "/tea"), message(2, 11, "/capacity 1"), message(3, 12, "/now"), message(4, 13, "/now")} {
@@ -71,7 +71,7 @@ func TestSessionBookingsAndRequest(t *testing.T) {
 	}
 	callback := func(updateID, userID int64, kind, id, action string, v int64) identity.Update {
 		return identity.Update{UpdateID: updateID, Callback: &identity.CallbackQuery{ID: fmt.Sprint(updateID),
-			From: identity.User{ID: userID}, Message: &identity.Message{Chat: identity.Chat{ID: -2001, Type: "supergroup"}, MessageID: 100},
+			From: identity.User{ID: userID}, Message: &identity.Message{Chat: identity.Chat{ID: -2001, Type: groupType}, MessageID: 100},
 			Data: fmt.Sprintf("%s:%s:%s:%d", kind, action, id, v)}}
 	}
 	result, err := service.Process(ctx, callback(12, 12, "s", sessionID, "cancel", version))
@@ -222,7 +222,7 @@ func exerciseCardAndTimerWorkers(ctx context.Context, t *testing.T, pool *pgxpoo
 			t.Error(err)
 			return false
 		}
-		return status == "DONE"
+		return status == timerDoneStatus
 	})
 	stopTimer()
 	<-done

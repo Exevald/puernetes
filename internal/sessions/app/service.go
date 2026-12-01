@@ -52,7 +52,7 @@ func Handles(update identity.Update) bool {
 		return false
 	}
 	switch Command(update.Message.Text) {
-	case commandShu, commandTea, "/now", "/schedule", "/ready", "/finish", "/cancel", "/repeat", "/request", "/settea", "/time", "/place", "/capacity", "/format":
+	case commandShu, commandTea, "/now", "/schedule", "/ready", "/finish", "/cancel", "/repeat", "/request", "/settea", "/time", "/place", "/capacity", "/format", commandTimer, commandTimerPreset, commandNotify, commandQuiet:
 		return true
 	default:
 		return false
@@ -120,6 +120,8 @@ func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identi
 		return s.scheduleList(ctx, tx, updateID, actor, msg.Chat.ID, msg.MessageThreadID)
 	case "/request":
 		return s.createRequest(ctx, tx, updateID, actor, msg.Chat.ID, msg.MessageThreadID, arguments(msg.Text))
+	case commandTimerPreset, commandNotify, commandQuiet:
+		return s.adminSettingsCommand(ctx, tx, updateID, actor, msg)
 	default:
 		return s.masterCommand(ctx, tx, updateID, actor, msg)
 	}
@@ -136,6 +138,9 @@ func (s *Service) create(ctx context.Context, tx Tx, updateID int64, actor Actor
 		if errors.Is(err, ErrConflict) {
 			return s.reply(ctx, tx, updateID, chatID, threadID, "У вас уже есть активное чаепитие здесь. Завершите его или откройте /now.")
 		}
+		return err
+	}
+	if err := tx.SyncSessionJobs(ctx, session, "TeaSessionCreated", now); err != nil {
 		return err
 	}
 	return tx.Event(ctx, "TeaSessionCreated", actor.WorkspaceID, session.ID, session.Version, strconv.FormatInt(updateID, 10), now)
@@ -275,6 +280,9 @@ func (s *Service) changeSession(ctx context.Context, tx Tx, updateID int64, acto
 		return s.reply(ctx, tx, updateID, chatID, threadID, "Управлять чаепитием может мастер или администратор.")
 	}
 	now := s.now().UTC()
+	if cmd == commandTimer {
+		return s.timerCommand(ctx, tx, updateID, actor, session, arg, chatID, threadID, now)
+	}
 	event, err := s.applySessionChange(ctx, tx, actor, session, cmd, arg, now)
 	if err != nil {
 		return s.reply(ctx, tx, updateID, chatID, threadID, "Действие недоступно или формат неверен. Используйте /time, /place, /capacity, /format, /settea.")
@@ -283,6 +291,9 @@ func (s *Service) changeSession(ctx context.Context, tx Tx, updateID int64, acto
 		return nil
 	}
 	if err := tx.SaveSession(ctx, session); err != nil {
+		return err
+	}
+	if err := tx.SyncSessionJobs(ctx, *session, event, now); err != nil {
 		return err
 	}
 	return tx.Event(ctx, event, actor.WorkspaceID, session.ID, session.Version, strconv.FormatInt(updateID, 10), now)
@@ -426,7 +437,7 @@ func (s *Service) callback(ctx context.Context, tx Tx, updateID int64, cb identi
 		if action == "accept" {
 			return s.acceptRequest(ctx, tx, updateID, actor, cb, id, version)
 		}
-		if action == "cancel" {
+		if action == timerCancel {
 			return s.cancelRequest(ctx, tx, updateID, actor, cb, id, version)
 		}
 		return staleButton, nil
@@ -449,6 +460,8 @@ func (s *Service) sessionCallback(ctx context.Context, tx Tx, updateID int64, ac
 	switch action {
 	case "going", "later", "cup", "skip", unreserveAction, "checkin":
 		return s.participationCallback(ctx, tx, updateID, actor, &session, action, now)
+	case timerWater:
+		return s.waterCallback(ctx, tx, updateID, actor, &session, version, now)
 	case "time":
 		return "Используйте /time HH:MM или /time YYYY-MM-DD HH:MM", nil
 	case "settea":
@@ -472,7 +485,7 @@ func (s *Service) sessionCallback(ctx context.Context, tx Tx, updateID int64, ac
 			next = domain.Ready
 		case "finish":
 			next = domain.Completed
-		case "cancel":
+		case timerCancel:
 			next = domain.Canceled
 		default:
 			return staleButton, nil
@@ -488,6 +501,9 @@ func (s *Service) sessionCallback(ctx context.Context, tx Tx, updateID int64, ac
 			return "Уже выполнено", nil
 		}
 		if err := tx.SaveSession(ctx, &session); err != nil {
+			return "", err
+		}
+		if err := tx.SyncSessionJobs(ctx, session, "TeaSessionStatusChanged", now); err != nil {
 			return "", err
 		}
 		if err := tx.Event(ctx, "TeaSessionStatusChanged", actor.WorkspaceID, id, session.Version, strconv.FormatInt(updateID, 10), now); err != nil {

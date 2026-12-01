@@ -18,6 +18,7 @@ import (
 	"github.com/Exevald/puernetes/internal/config"
 	identity "github.com/Exevald/puernetes/internal/identity/app"
 	sessionapp "github.com/Exevald/puernetes/internal/sessions/app"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -29,8 +30,11 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) == 2 && args[0] == "requeue-job" {
+		return requeueJob(args[1])
+	}
 	if len(args) != 1 || (args[0] != "serve" && args[0] != "migrate") {
-		return fmt.Errorf("usage: puerbot serve|migrate")
+		return fmt.Errorf("usage: puerbot serve|migrate|requeue-job <uuid>")
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -58,6 +62,24 @@ func run(args []string) error {
 	}
 	log.Info("starting HTTP server", "addr", cfg.HTTPAddr)
 	return bootstrap.Serve(ctx, cfg.HTTPAddr, bootstrap.Handler(pool, webhook), log)
+}
+
+func requeueJob(id string) error {
+	if _, err := uuid.Parse(id); err != nil {
+		return fmt.Errorf("job ID must be UUID")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool, err := postgres.OpenPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	return postgres.NewCardStore(pool).RequeueFailed(ctx, id)
 }
 
 func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, log *slog.Logger, workers *sync.WaitGroup) (http.Handler, error) {
@@ -102,6 +124,6 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	cardStore := postgres.NewCardStore(pool)
 	workers.Add(2)
 	go func() { defer workers.Done(); bootstrap.Cards(ctx, cardStore, client, log) }()
-	go func() { defer workers.Done(); bootstrap.Timers(ctx, cardStore, log, time.Now) }()
+	go func() { defer workers.Done(); bootstrap.Timers(ctx, cardStore, log, time.Now, client) }()
 	return webhook, nil
 }

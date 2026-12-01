@@ -27,6 +27,14 @@ type Counts struct {
 	Going, Later, SaveCup, Reserved int
 }
 
+type GroupSettings struct {
+	ReadyGroup                       bool
+	QuietEnabled                     bool
+	QuietStartMinute, QuietEndMinute int
+	WaterPresetSeconds               int
+	Version                          int64
+}
+
 type Request struct {
 	ID, WorkspaceID, RequesterID, TeaType, Status string
 	ChatID, ThreadID, MessageID                   int64
@@ -61,4 +69,11 @@ type Tx interface {
 	Event(context.Context, string, string, string, int64, string, time.Time) error
 	Reply(context.Context, int64, int64, string, int64, int64, []byte) error
 	ScheduleExpiry(context.Context, string, string, time.Time) error
+	ScheduleTimer(context.Context, domain.Session, string, string, time.Duration, time.Time) error
+	CancelTimer(context.Context, domain.Session, string) (bool, error)
+	SyncSessionJobs(context.Context, domain.Session, string, time.Time) error
+	GroupSettings(context.Context, string) (GroupSettings, error)
+	SetReadyGroup(context.Context, string, bool) (int64, error)
+	SetQuietHours(context.Context, string, bool, int, int) (int64, error)
+	SetWaterPreset(context.Context, string, int) (int64, error)
 }

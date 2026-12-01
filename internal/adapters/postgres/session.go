@@ -64,6 +64,24 @@ const (
 		VALUES($1,$2,$3,'send',$4,NULLIF($5,0),$6) ON CONFLICT(bot_id,update_id,purpose) DO NOTHING`
 	scheduleExpiryQuery = `INSERT INTO timer_job(workspace_id,kind,resource_id,due_at,dedupe_key)
 		VALUES($1,'request_expiry',$2,$3,'request_expiry:'||$2::uuid::text) ON CONFLICT(dedupe_key) DO NOTHING`
+	scheduleSessionTimerQuery = `INSERT INTO timer_job(workspace_id,kind,resource_id,session_id,initiator_id,due_at,expires_at,dedupe_key)
+		VALUES($1,$2,$3,$3,$4,$5,$6,$7) ON CONFLICT(dedupe_key) DO UPDATE SET
+		due_at=EXCLUDED.due_at,expires_at=EXCLUDED.expires_at,initiator_id=EXCLUDED.initiator_id,
+		generation=timer_job.generation+1,status='PENDING',attempts=0,lease_until=NULL,next_attempt_at=now()`
+	cancelSessionTimerQuery = `UPDATE timer_job SET generation=generation+1,status='DONE',lease_until=NULL
+		WHERE workspace_id=$1 AND session_id=$2 AND kind=$3 AND status IN ('PENDING','LEASED','FAILED')`
+	cancelAllSessionTimersQuery = `UPDATE timer_job SET generation=generation+1,status='DONE',lease_until=NULL
+		WHERE workspace_id=$1 AND session_id=$2 AND kind IN ('water','brew','pour','planned_start','ready_group')
+		AND status IN ('PENDING','LEASED','FAILED')`
+	cancelManualSessionTimersQuery = `UPDATE timer_job SET generation=generation+1,status='DONE',lease_until=NULL
+		WHERE workspace_id=$1 AND session_id=$2 AND kind IN ('water','brew','pour','ready_group')
+		AND status IN ('PENDING','LEASED','FAILED')`
+	groupSettingsQuery = `SELECT ready_group_notification,quiet_enabled,quiet_start_minute,quiet_end_minute,water_preset_seconds,notification_version
+		FROM workspace WHERE id=$1`
+	setReadyGroupQuery = `UPDATE workspace SET ready_group_notification=$2,notification_version=notification_version+1 WHERE id=$1 RETURNING notification_version`
+	setQuietHoursQuery = `UPDATE workspace SET quiet_enabled=$2,quiet_start_minute=$3,quiet_end_minute=$4,
+		notification_version=notification_version+1 WHERE id=$1 RETURNING notification_version`
+	setWaterPresetQuery = `UPDATE workspace SET water_preset_seconds=$2,notification_version=notification_version+1 WHERE id=$1 RETURNING notification_version`
 )
 
 type SessionStore struct{ pool *pgxpool.Pool }
@@ -298,6 +316,76 @@ func (t *sessionTx) Reply(ctx context.Context, botID, updateID int64, purpose st
 func (t *sessionTx) ScheduleExpiry(ctx context.Context, workspaceID, requestID string, due time.Time) error {
 	_, err := t.tx.Exec(ctx, scheduleExpiryQuery, workspaceID, requestID, due)
 	return err
+}
+
+func (t *sessionTx) ScheduleTimer(ctx context.Context, s domain.Session, initiatorID, kind string, duration time.Duration, now time.Time) error {
+	due := now.Add(duration)
+	return t.upsertSessionTimer(ctx, s, initiatorID, kind, due, due.Add(2*time.Minute))
+}
+
+func (t *sessionTx) upsertSessionTimer(ctx context.Context, s domain.Session, initiatorID, kind string, due, expires time.Time) error {
+	key := "session:" + s.ID + ":" + kind
+	_, err := t.tx.Exec(ctx, scheduleSessionTimerQuery, s.Workspace, kind, s.ID, nilIfEmpty(initiatorID), due, expires, key)
+	return err
+}
+
+func (t *sessionTx) CancelTimer(ctx context.Context, s domain.Session, kind string) (bool, error) {
+	tag, err := t.tx.Exec(ctx, cancelSessionTimerQuery, s.Workspace, s.ID, kind)
+	return tag.RowsAffected() > 0, err
+}
+
+func (t *sessionTx) SyncSessionJobs(ctx context.Context, s domain.Session, event string, now time.Time) error {
+	if s.Status == domain.Completed || s.Status == domain.Canceled {
+		_, err := t.tx.Exec(ctx, cancelAllSessionTimersQuery, s.Workspace, s.ID)
+		return err
+	}
+	if event == "SessionRescheduled" {
+		if _, err := t.tx.Exec(ctx, cancelManualSessionTimersQuery, s.Workspace, s.ID); err != nil {
+			return err
+		}
+	}
+	if s.Status == domain.Planned && s.PlannedAt != nil && (event == "TeaSessionCreated" || event == "SessionRescheduled") {
+		return t.upsertSessionTimer(ctx, s, "", "planned_start", *s.PlannedAt, s.PlannedAt.Add(10*time.Minute))
+	}
+	if s.Status != domain.Planned {
+		if _, err := t.tx.Exec(ctx, cancelSessionTimerQuery, s.Workspace, s.ID, "planned_start"); err != nil {
+			return err
+		}
+	}
+	if s.Status == domain.Ready && (event == "TeaSessionReady" || event == "TeaSessionStatusChanged") {
+		settings, err := t.GroupSettings(ctx, s.Workspace)
+		if err != nil {
+			return err
+		}
+		if settings.ReadyGroup {
+			return t.upsertSessionTimer(ctx, s, "", "ready_group", now, now.Add(5*time.Minute))
+		}
+	}
+	return nil
+}
+
+func (t *sessionTx) GroupSettings(ctx context.Context, workspaceID string) (sessionapp.GroupSettings, error) {
+	var s sessionapp.GroupSettings
+	err := t.tx.QueryRow(ctx, groupSettingsQuery, workspaceID).Scan(&s.ReadyGroup, &s.QuietEnabled, &s.QuietStartMinute, &s.QuietEndMinute, &s.WaterPresetSeconds, &s.Version)
+	return s, err
+}
+
+func (t *sessionTx) SetReadyGroup(ctx context.Context, workspaceID string, enabled bool) (int64, error) {
+	var version int64
+	err := t.tx.QueryRow(ctx, setReadyGroupQuery, workspaceID, enabled).Scan(&version)
+	return version, err
+}
+
+func (t *sessionTx) SetQuietHours(ctx context.Context, workspaceID string, enabled bool, start, end int) (int64, error) {
+	var version int64
+	err := t.tx.QueryRow(ctx, setQuietHoursQuery, workspaceID, enabled, start, end).Scan(&version)
+	return version, err
+}
+
+func (t *sessionTx) SetWaterPreset(ctx context.Context, workspaceID string, seconds int) (int64, error) {
+	var version int64
+	err := t.tx.QueryRow(ctx, setWaterPresetQuery, workspaceID, seconds).Scan(&version)
+	return version, err
 }
 
 var _ sessionapp.Store = (*SessionStore)(nil)

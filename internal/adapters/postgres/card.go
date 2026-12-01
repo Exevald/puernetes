@@ -38,12 +38,19 @@ const (
 		SELECT id FROM timer_job WHERE (status='PENDING' OR (status='LEASED' AND lease_until<now()))
 		AND due_at<=now() AND next_attempt_at<=now() ORDER BY due_at,id FOR UPDATE SKIP LOCKED LIMIT 1
 	) UPDATE timer_job j SET status='LEASED',lease_until=now()+interval '30 seconds',attempts=attempts+1
-	FROM due WHERE j.id=due.id RETURNING j.id,j.workspace_id,j.kind,j.resource_id,j.attempts,j.lease_until`
+	FROM due WHERE j.id=due.id RETURNING j.id,j.workspace_id,j.kind,j.resource_id,j.attempts,j.lease_until,
+		j.generation,j.due_at,j.expires_at,j.session_id`
 	lockRequestExpiryQuery = `SELECT status,expires_at,version FROM tea_request WHERE workspace_id=$1 AND id=$2 FOR UPDATE`
 	expireRequestQuery     = `UPDATE tea_request SET status='EXPIRED',version=version+1
 		WHERE workspace_id=$1 AND id=$2 AND status='OPEN'`
 	finishTimerQuery = `UPDATE timer_job SET status=$2,lease_until=NULL,next_attempt_at=now()+$3::interval
-		WHERE id=$1 AND status='LEASED' AND lease_until=$4`
+		WHERE id=$1 AND status='LEASED' AND lease_until=$4 AND generation=$5`
+	reminderContextQuery = `SELECT s.status,s.planned_at,s.chat_id,s.thread_id,w.timezone,
+		w.ready_group_notification,w.quiet_enabled,w.quiet_start_minute,w.quiet_end_minute
+		FROM timer_job j JOIN tea_session s ON s.workspace_id=j.workspace_id AND s.id=j.session_id
+		JOIN workspace w ON w.id=j.workspace_id WHERE j.id=$1 AND j.generation=$2 AND j.status='LEASED' AND j.lease_until=$3`
+	requeueFailedJobQuery = `UPDATE timer_job SET status='PENDING',attempts=0,next_attempt_at=now(),lease_until=NULL
+		WHERE id=$1 AND status='FAILED' RETURNING id`
 )
 
 type CardEvent struct {
@@ -70,6 +77,15 @@ type TimerJob struct {
 	ID, WorkspaceID, Kind, ResourceID string
 	Attempts                          int
 	LeaseUntil                        time.Time
+	Generation                        int64
+	DueAt                             time.Time
+	ExpiresAt                         *time.Time
+	SessionID                         *string
+}
+
+type Reminder struct {
+	ChatID, ThreadID int64
+	Text             string
 }
 
 type CardStore struct{ pool *pgxpool.Pool }
@@ -153,7 +169,8 @@ func (s *CardStore) SaveRequestRef(ctx context.Context, e CardEvent, messageID, 
 
 func (s *CardStore) ClaimTimer(ctx context.Context) (TimerJob, error) {
 	var j TimerJob
-	err := s.pool.QueryRow(ctx, claimTimerQuery).Scan(&j.ID, &j.WorkspaceID, &j.Kind, &j.ResourceID, &j.Attempts, &j.LeaseUntil)
+	err := s.pool.QueryRow(ctx, claimTimerQuery).Scan(&j.ID, &j.WorkspaceID, &j.Kind, &j.ResourceID, &j.Attempts, &j.LeaseUntil,
+		&j.Generation, &j.DueAt, &j.ExpiresAt, &j.SessionID)
 	return j, err
 }
 
@@ -178,7 +195,7 @@ func (s *CardStore) ExpireRequest(ctx context.Context, j TimerJob, now time.Time
 			return err
 		}
 	}
-	tag, err := tx.Exec(ctx, finishTimerQuery, j.ID, "DONE", "0 seconds", j.LeaseUntil)
+	tag, err := tx.Exec(ctx, finishTimerQuery, j.ID, "DONE", "0 seconds", j.LeaseUntil, j.Generation)
 	if err != nil {
 		return err
 	}
@@ -193,6 +210,70 @@ func (s *CardStore) RetryTimer(ctx context.Context, j TimerJob, delay time.Durat
 	if terminal {
 		status = "FAILED"
 	}
-	_, err := s.pool.Exec(ctx, finishTimerQuery, j.ID, status, interval(delay), j.LeaseUntil)
+	_, err := s.pool.Exec(ctx, finishTimerQuery, j.ID, status, interval(delay), j.LeaseUntil, j.Generation)
+	return err
+}
+
+func (s *CardStore) FinishTimer(ctx context.Context, j TimerJob, status string) error {
+	tag, err := s.pool.Exec(ctx, finishTimerQuery, j.ID, status, "0 seconds", j.LeaseUntil, j.Generation)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return sessionapp.ErrConflict
+	}
+	return nil
+}
+
+func (s *CardStore) Reminder(ctx context.Context, j TimerJob, now time.Time) (Reminder, bool, error) {
+	var result Reminder
+	if j.SessionID == nil || j.ExpiresAt == nil || now.After(*j.ExpiresAt) {
+		return result, true, nil
+	}
+	var status, timezone string
+	var plannedAt *time.Time
+	var readyGroup, quietEnabled bool
+	var quietStart, quietEnd int
+	err := s.pool.QueryRow(ctx, reminderContextQuery, j.ID, j.Generation, j.LeaseUntil).Scan(&status, &plannedAt, &result.ChatID, &result.ThreadID,
+		&timezone, &readyGroup, &quietEnabled, &quietStart, &quietEnd)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, true, nil
+	}
+	if err != nil {
+		return result, false, err
+	}
+	zone, err := time.LoadLocation(timezone)
+	if err != nil {
+		return result, false, err
+	}
+	settings := sessionapp.GroupSettings{QuietEnabled: quietEnabled, QuietStartMinute: quietStart, QuietEndMinute: quietEnd}
+	switch j.Kind {
+	case "water", "brew", "pour":
+		if status == string(domain.Completed) || status == string(domain.Canceled) || status == string(domain.Planned) {
+			return result, true, nil
+		}
+		result.Text = map[string]string{"water": "🍵 Проверь чайник.", "brew": "🍵 Проверь заваривание.", "pour": "🍵 Время сливать пролив."}[j.Kind]
+	case "planned_start":
+		if status != string(domain.Planned) || plannedAt == nil || !plannedAt.Equal(j.DueAt) || sessionapp.IsQuiet(now, zone, settings) {
+			return result, true, nil
+		}
+		result.Text = "🍵 Пора ставить воду. Чаепитие запланировано сейчас."
+	case "ready_group":
+		if status != string(domain.Ready) || !readyGroup || sessionapp.IsQuiet(now, zone, settings) {
+			return result, true, nil
+		}
+		result.Text = "🍵 Чай готов."
+	default:
+		return result, false, errors.New("unknown timer kind")
+	}
+	return result, false, nil
+}
+
+func (s *CardStore) RequeueFailed(ctx context.Context, id string) error {
+	var got string
+	err := s.pool.QueryRow(ctx, requeueFailedJobQuery, id).Scan(&got)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return sessionapp.ErrNotFound
+	}
 	return err
 }

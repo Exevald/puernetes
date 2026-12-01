@@ -2,9 +2,11 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"strings"
 	"time"
 
@@ -70,10 +72,18 @@ func retryDelay(attempts int, apiErr *telegram.APIError) time.Duration {
 	if apiErr != nil && apiErr.RetryAfter > 0 {
 		return min(time.Duration(apiErr.RetryAfter)*time.Second, 5*time.Minute)
 	}
-	return min(time.Duration(1<<min(attempts, 6))*time.Second, 5*time.Minute)
+	base := time.Duration(1<<min(attempts, 6)) * time.Second
+	jitter, err := rand.Int(rand.Reader, big.NewInt(int64(base/4)+1))
+	if err != nil {
+		return base
+	}
+	return min(base+time.Duration(jitter.Int64()), 5*time.Minute)
 }
 
 func deliverCard(ctx context.Context, store *postgres.CardStore, client *telegram.Client, event postgres.CardEvent) error {
+	if !strings.HasPrefix(event.Type, "Tea") && !strings.HasPrefix(event.Type, "Session") && event.Type != "ParticipationChanged" && event.Type != "AttendanceConfirmed" {
+		return nil
+	}
 	if strings.HasPrefix(event.Type, "TeaRequest") {
 		card, err := store.RequestCard(ctx, event)
 		if err != nil {
@@ -177,6 +187,7 @@ func renderSession(card postgres.SessionCard) (text string, markup *telegram.Mar
 	}
 	if s.Status == domain.Preparing {
 		add("Заливаю", "brew")
+		add("Таймер воды", "water")
 	}
 	if s.Status == domain.Preparing || s.Status == domain.Brewing {
 		add("Чай готов", "ready")
