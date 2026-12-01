@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParse(t *testing.T) {
@@ -20,6 +21,7 @@ func TestParse(t *testing.T) {
 		{"invalid port", map[string]string{databaseURLKey: dsn, "HTTP_ADDR": ":0"}, "HTTP_ADDR has an invalid port"},
 		{"invalid zone", map[string]string{databaseURLKey: dsn, "DEFAULT_TIMEZONE": "Nowhere/very-secret"}, "DEFAULT_TIMEZONE is invalid"},
 		{"invalid level", map[string]string{databaseURLKey: dsn, "LOG_LEVEL": "very-secret"}, "LOG_LEVEL must be"},
+		{"invalid request TTL", map[string]string{databaseURLKey: dsn, "TEA_REQUEST_TTL": "25h"}, "TEA_REQUEST_TTL must be"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -34,6 +36,17 @@ func TestParse(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func TestRequestTTL(t *testing.T) {
+	cfg, err := Parse(func(key string) (string, bool) {
+		values := map[string]string{"DATABASE_URL": "postgres://user@localhost/tea", "TEA_REQUEST_TTL": "90m"}
+		value, ok := values[key]
+		return value, ok
+	})
+	if err != nil || cfg.RequestTTL != 90*time.Minute {
+		t.Fatalf("request TTL: %v %v", cfg.RequestTTL, err)
 	}
 }
 

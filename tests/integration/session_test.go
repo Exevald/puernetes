@@ -139,6 +139,7 @@ func exerciseCardAndTimerWorkers(ctx context.Context, t *testing.T, pool *pgxpoo
 	t.Helper()
 	var sent atomic.Int64
 	var edited atomic.Int64
+	var fallback atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -147,6 +148,11 @@ func exerciseCardAndTimerWorkers(ctx context.Context, t *testing.T, pool *pgxpoo
 		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
 			id := sent.Add(1)
 			_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d}}`, id)
+			return
+		}
+		if fallback.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}`))
 			return
 		}
 		edited.Add(1)
@@ -177,10 +183,26 @@ func exerciseCardAndTimerWorkers(ctx context.Context, t *testing.T, pool *pgxpoo
 		}
 		return applied == version && version > 2
 	})
+	var oldMessageID int64
+	if err := pool.QueryRow(ctx, `SELECT card_message_id FROM tea_session WHERE id=$1`, sessionID).Scan(&oldMessageID); err != nil {
+		t.Fatal(err)
+	}
+	fallback.Store(true)
+	if _, err := service.Process(ctx, message(14, 11, "/settea #"+sessionID[:8]+" Проверочный чай")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(ctx, t, func() bool {
+		var messageID, applied, version int64
+		if err := pool.QueryRow(ctx, `SELECT card_message_id,card_applied_version,version FROM tea_session WHERE id=$1`, sessionID).Scan(&messageID, &applied, &version); err != nil {
+			t.Error(err)
+			return false
+		}
+		return messageID != oldMessageID && applied == version
+	})
 	stop()
 	<-done
-	if sent.Load() != 3 {
-		t.Fatalf("expected 3 cards, got %d", sent.Load())
+	if sent.Load() != 4 {
+		t.Fatalf("expected 4 card sends including replacement, got %d", sent.Load())
 	}
 	if edited.Load() == 0 {
 		t.Fatal("card was not edited")
