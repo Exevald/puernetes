@@ -48,6 +48,10 @@ depends = ["lint", "test", "test-integration", "test-deploy", "build", "race"]
 [tasks.race]
 run = "go test -race ./..."
 
+[tasks.intent-eval]
+description = "Evaluate deterministic intents on synthetic offline examples"
+run = "go test ./internal/sessions/app -run '^TestIntentRegression$' -count=1 -v"
+
 [tasks.image-push]
 description = "Build and push the immutable release image"
 run = '''

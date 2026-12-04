@@ -14,6 +14,7 @@ var ErrSyntax = errors.New("invalid command syntax")
 
 const commandShu = "/shu"
 const commandTea = "/tea"
+const shuTeaName = "Шу пуэр"
 
 var relativeTime = regexp.MustCompile(`(?i)^(.*?)\s+через\s+([0-9]{1,4})\s+минут(?:у|ы)?$`)
 
@@ -48,8 +49,8 @@ func ParseCreate(text string, now time.Time, zone *time.Location) (CreateSpec, e
 	arg := arguments(text)
 	spec := CreateSpec{Status: domain.Preparing}
 	if cmd == commandShu {
-		spec.TeaType = "Шу пуэр"
-		spec.Title = "Шу пуэр"
+		spec.TeaType = shuTeaName
+		spec.Title = shuTeaName
 	}
 	if after, ok := strings.CutPrefix(arg, "в "); ok {
 		when, err := ParseLocalTime(strings.TrimSpace(after), now, zone)
