@@ -178,7 +178,7 @@ func (s *Service) groupMessage(ctx context.Context, tx Tx, updateID int64, msg M
 	case "/help":
 		return s.enqueue(ctx, tx, updateID, "help", SendMessageRequest{
 			ChatID: msg.Chat.ID, MessageThreadID: msg.MessageThreadID,
-			Text: "🍵 /shu — начать шу; /tea [чай] — начать чаепитие; /tea в HH:MM — запланировать; /now — текущие; /schedule — запланированные; /stats [today|week|month], /status — статистика; /request [чай] — найти мастера; /repeat — повторить прошлое. Мастер: /ready, /finish, /cancel, /settea, /time, /place, /capacity, /format, /timer 5m, /timer brew 2m, /timer pour 30s. Администратор: /timerpreset, /notify, /quiet, /timezone, /groupplace, /dmflag, /retention, /role, /nlp off|shadow. Разметка: /shadow в личном чате. Личные настройки: /settings, /subscribe, /privacy.",
+			Text: "🍵 /shu — начать шу; /tea [чай] — начать чаепитие; /tea в HH:MM — запланировать; /now — текущие; /schedule — запланированные; /schedulerules — регулярные; /scheduleadd HH:MM daily|weekdays — создать правило; /stock — доступные чаи; /catalog — каталог; /stats [today|week|month], /status — статистика; /request [чай] — найти мастера; /repeat — повторить прошлое. Мастер: /ready, /finish, /cancel, /settea, /time, /place, /capacity, /format, /timer 5m, /timer brew 2m, /timer pour 30s. Администратор: /timerpreset, /notify, /quiet, /timezone, /groupplace, /dmflag, /retention, /role, /teaadd, /teastatus, /nlp off|shadow. Разметка: /shadow в личном чате. Личные настройки: /settings, /subscribe, /privacy.",
 		})
 	case "/settings", "/start":
 		hint := "Личные настройки доступны в личном чате бота: /settings."
@@ -215,7 +215,7 @@ func (s *Service) privateCommand(ctx context.Context, tx Tx, updateID int64, use
 		return s.enqueue(ctx, tx, updateID, "subscribe", req)
 	case "/privacy":
 		return s.enqueue(ctx, tx, updateID, "privacy", SendMessageRequest{ChatID: msg.Chat.ID,
-			Text: "Бот хранит профиль, настройки, отклики и историю чаепитий. /export выгружает ваши данные в этот личный чат. /delete удаляет связь с Telegram и личные настройки после подтверждения; общая история остаётся обезличенной. Сообщения Telegram и внешние копии не удаляются этой командой."})
+			Text: "Бот хранит профиль, настройки, отклики и историю чаепитий. В режиме shadow до 7 дней хранятся ID сообщения группы и результат анализа без текста. /export выгружает ваши личные данные в этот чат. /delete удаляет связь с Telegram и личные настройки после подтверждения; общая история остаётся обезличенной. Сообщения Telegram и внешние копии не удаляются этой командой."})
 	case "/export":
 		return s.exportData(ctx, tx, updateID, userID, msg.Chat.ID)
 	case "/delete":

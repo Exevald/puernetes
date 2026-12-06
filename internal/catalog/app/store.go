@@ -1,0 +1,38 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/Exevald/puernetes/internal/catalog/domain"
+)
+
+var ErrNotFound = errors.New("tea item not found")
+var ErrConflict = errors.New("tea item changed")
+var ErrForbidden = errors.New("catalog change forbidden")
+
+type Actor struct {
+	WorkspaceID string
+	UserID      string
+	Role        string
+}
+
+type Store interface {
+	Begin(context.Context) (Tx, error)
+}
+
+type Tx interface {
+	Commit(context.Context) error
+	Rollback(context.Context) error
+	RecordUpdate(context.Context, int64, int64) (bool, error)
+	Actor(context.Context, int64, int64, string, bool) (Actor, error)
+	List(context.Context, string, string, bool, int, int) ([]domain.Item, error)
+	Find(context.Context, string, string, bool) (domain.Item, error)
+	Create(context.Context, Actor, domain.Details) (domain.Item, error)
+	SaveDetails(context.Context, domain.Item, int64) error
+	SaveStatus(context.Context, domain.Item, int64) error
+	AuditAvailability(context.Context, Actor, domain.Item, domain.Status, string) error
+	Event(context.Context, string, domain.Item, string, time.Time) error
+	Reply(context.Context, int64, int64, int64, int64, []byte) error
+}

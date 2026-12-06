@@ -15,8 +15,10 @@ import (
 	"github.com/Exevald/puernetes/internal/adapters/postgres"
 	"github.com/Exevald/puernetes/internal/adapters/telegram"
 	"github.com/Exevald/puernetes/internal/bootstrap"
+	catalogapp "github.com/Exevald/puernetes/internal/catalog/app"
 	"github.com/Exevald/puernetes/internal/config"
 	identity "github.com/Exevald/puernetes/internal/identity/app"
+	scheduleapp "github.com/Exevald/puernetes/internal/schedule/app"
 	sessionapp "github.com/Exevald/puernetes/internal/sessions/app"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -110,6 +112,13 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	}
 	service := identity.New(postgres.NewIdentityStore(pool), me.ID, cfg.AllowedChats, cfg.DefaultTimezone, client)
 	sessions := sessionapp.New(postgres.NewSessionStore(pool), me.ID, time.Now, cfg.RequestTTL)
+	catalog := catalogapp.New(postgres.NewCatalogStore(pool), me.ID, time.Now)
+	schedule := scheduleapp.New(postgres.NewScheduleStore(pool), time.Now, me.ID)
+	handlers := []bootstrap.UpdateHandler{
+		{Handles: sessionapp.Handles, Process: sessions.Process},
+		{Handles: catalogapp.Handles, Process: catalog.Process},
+		{Handles: scheduleapp.Handles, Process: schedule.Process},
+	}
 	service.SetBotUsername(me.Username)
 	if err := service.Bootstrap(ctx); err != nil {
 		return nil, err
@@ -121,13 +130,23 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	commandCancel()
 	var webhook http.Handler
 	if cfg.TelegramMode == "webhook" {
-		webhook = bootstrap.Webhook(cfg.WebhookSecret, service, client, log, metrics, sessions)
+		webhook = bootstrap.WebhookWithHandlers(cfg.WebhookSecret, service, client, log, metrics, handlers...)
 	} else {
 		workers.Add(1)
-		go func() { defer workers.Done(); bootstrap.Poll(ctx, service, client, log, metrics, sessions) }()
+		go func() {
+			defer workers.Done()
+			bootstrap.PollWithHandlers(ctx, service, client, log, metrics, handlers...)
+		}()
 	}
 	workers.Add(1)
 	go func() { defer workers.Done(); bootstrap.Deliver(ctx, postgres.NewOutboundStore(pool), client, log) }()
+	workers.Add(1)
+	go func() { defer workers.Done(); bootstrap.MaterializeSchedules(ctx, schedule, log) }()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		bootstrap.AcknowledgeAuditEvents(ctx, postgres.NewAuditOnlyEventStore(pool), log)
+	}()
 	cardStore := postgres.NewCardStore(pool)
 	workers.Add(3)
 	go func() { defer workers.Done(); bootstrap.Cards(ctx, cardStore, client, log) }()
