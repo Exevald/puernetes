@@ -11,6 +11,7 @@ import (
 var ErrNotFound = errors.New("tea item not found")
 var ErrConflict = errors.New("tea item changed")
 var ErrForbidden = errors.New("catalog change forbidden")
+var ErrNoEligible = errors.New("no available tea matches filters")
 
 type Actor struct {
 	WorkspaceID string
@@ -28,6 +29,7 @@ type Tx interface {
 	RecordUpdate(context.Context, int64, int64) (bool, error)
 	Actor(context.Context, int64, int64, string, bool) (Actor, error)
 	List(context.Context, string, string, bool, int, int) ([]domain.Item, error)
+	Eligible(context.Context, string, string) ([]domain.Item, error)
 	Find(context.Context, string, string, bool) (domain.Item, error)
 	Create(context.Context, Actor, domain.Details) (domain.Item, error)
 	SaveDetails(context.Context, domain.Item, int64) error

@@ -27,6 +27,8 @@ const (
 		AND ($2='' OR name ILIKE '%'||$2||'%' OR category ILIKE '%'||$2||'%'
 		OR EXISTS (SELECT 1 FROM unnest(tags) AS tag(value) WHERE value ILIKE '%'||$2||'%'))
 		ORDER BY name,id LIMIT $4 OFFSET $5`
+	catalogEligibleQuery = `SELECT ` + catalogFields + ` FROM tea_item WHERE workspace_id=$1
+		AND status='AVAILABLE' AND ($2='' OR lower(category)=lower($2)) ORDER BY id`
 	catalogCreateQuery = `INSERT INTO tea_item(workspace_id,name,category,tags,harvest_year,season,region,
 		producer,description,source_url,photo_file_id,created_by)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`
@@ -117,6 +119,15 @@ func (t *catalogTx) Find(ctx context.Context, workspaceID, id string, lock bool)
 
 func (t *catalogTx) List(ctx context.Context, workspaceID, query string, availableOnly bool, limit, offset int) ([]domain.Item, error) {
 	rows, err := t.tx.Query(ctx, catalogListQuery, workspaceID, query, availableOnly, limit, offset)
+	return catalogItems(rows, err)
+}
+
+func (t *catalogTx) Eligible(ctx context.Context, workspaceID, category string) ([]domain.Item, error) {
+	rows, err := t.tx.Query(ctx, catalogEligibleQuery, workspaceID, category)
+	return catalogItems(rows, err)
+}
+
+func catalogItems(rows pgx.Rows, err error) ([]domain.Item, error) {
 	if err != nil {
 		return nil, err
 	}

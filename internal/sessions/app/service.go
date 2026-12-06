@@ -226,7 +226,11 @@ func (s *Service) scheduleList(ctx context.Context, tx Tx, updateID int64, actor
 	if err != nil {
 		return err
 	}
-	if len(list) == 0 {
+	rules, err := tx.ScheduleRules(ctx, actor.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 && len(rules) == 0 {
 		return s.reply(ctx, tx, updateID, chatID, threadID, "Запланированных чаепитий нет.")
 	}
 	zone, err := time.LoadLocation(actor.Timezone)
@@ -244,7 +248,37 @@ func (s *Service) scheduleList(ctx context.Context, tx Tx, updateID int64, actor
 		}
 		lines = append(lines, fmt.Sprintf("🍵 %s · %s · #%s", title, session.PlannedAt.In(zone).Format("02.01 15:04"), session.ID[:8]))
 	}
+	for _, rule := range rules {
+		title := rule.Title
+		if title == "" {
+			title = unknownTea
+		}
+		line := fmt.Sprintf("🍵 %s · регулярно %s %02d:%02d (%s) · #%s", title,
+			scheduleDays(rule.WeekdaysMask), rule.LocalTimeMinutes/60, rule.LocalTimeMinutes%60,
+			rule.Timezone, rule.ID[:8])
+		if len(strings.Join(lines, "\n"))+len(line)+1 > identity.MaxMessageBytes {
+			break
+		}
+		lines = append(lines, line)
+	}
 	return s.reply(ctx, tx, updateID, chatID, threadID, strings.Join(lines, "\n"))
+}
+
+func scheduleDays(mask int) string {
+	if mask == 127 {
+		return "ежедневно"
+	}
+	if mask == 62 {
+		return "будни"
+	}
+	labels := []string{"вс", "пн", "вт", "ср", "чт", "пт", "сб"}
+	var days []string
+	for day, label := range labels {
+		if mask&(1<<day) != 0 {
+			days = append(days, label)
+		}
+	}
+	return strings.Join(days, ",")
 }
 
 func (s *Service) masterCommand(ctx context.Context, tx Tx, updateID int64, actor Actor, msg identity.Message) error {

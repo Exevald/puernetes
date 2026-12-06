@@ -49,6 +49,12 @@ type Request struct {
 	Version                                       int64
 }
 
+type ScheduleRulePreview struct {
+	ID, Title, Timezone string
+	LocalTimeMinutes    int
+	WeekdaysMask        int
+}
+
 type IntentObservation struct {
 	ID, WorkspaceID, Candidate, ReasonCode string
 	ChatID, ThreadID, MessageID            int64
@@ -75,6 +81,7 @@ type Tx interface {
 	ActiveForAdmin(context.Context, string) ([]domain.Session, error)
 	CurrentSessions(context.Context, string) ([]domain.Session, error)
 	PlannedSessions(context.Context, string) ([]domain.Session, error)
+	ScheduleRules(context.Context, string) ([]ScheduleRulePreview, error)
 	LastCompleted(context.Context, string, string) (domain.Session, error)
 	CreateSession(context.Context, *domain.Session) error
 	SaveSession(context.Context, *domain.Session) error

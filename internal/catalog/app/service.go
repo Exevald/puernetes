@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand"
 	"strconv"
 	"strings"
 	"time"
@@ -23,16 +24,21 @@ const (
 )
 
 type Service struct {
-	store Store
-	botID int64
-	now   func() time.Time
+	store  Store
+	botID  int64
+	now    func() time.Time
+	choose func(int) int
 }
 
-func New(store Store, botID int64, now func() time.Time) *Service {
+func New(store Store, botID int64, now func() time.Time, chooser ...func(int) int) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{store: store, botID: botID, now: now}
+	choose := rand.Intn
+	if len(chooser) > 0 && chooser[0] != nil {
+		choose = chooser[0]
+	}
+	return &Service{store: store, botID: botID, now: now, choose: choose}
 }
 
 func command(text string) string {
@@ -59,7 +65,7 @@ func Handles(update identity.Update) bool {
 		return false
 	}
 	switch command(update.Message.Text) {
-	case stockCommand, "/catalog", "/teaadd", "/teastatus":
+	case stockCommand, "/catalog", "/teaadd", "/teastatus", "/random":
 		return true
 	default:
 		return false
@@ -110,6 +116,8 @@ func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identi
 	switch command(msg.Text) {
 	case stockCommand, "/catalog":
 		return s.listReply(ctx, tx, updateID, msg, actor, command(msg.Text) == stockCommand)
+	case "/random":
+		return s.randomReply(ctx, tx, updateID, msg, actor)
 	case "/teaadd":
 		if actor.Role != adminRole {
 			return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, "Каталог меняет администратор.", nil)
@@ -134,6 +142,52 @@ func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identi
 	default:
 		return nil
 	}
+}
+
+type RandomResult struct {
+	Item          domain.Item
+	EligibleCount int
+	Category      string
+}
+
+func (s *Service) selectRandom(ctx context.Context, tx Tx, actor Actor, category string) (RandomResult, error) {
+	category = strings.TrimSpace(category)
+	if len([]rune(category)) > 80 {
+		return RandomResult{}, domain.ErrInvalidItem
+	}
+	items, err := tx.Eligible(ctx, actor.WorkspaceID, category)
+	if err != nil {
+		return RandomResult{}, err
+	}
+	if len(items) == 0 {
+		return RandomResult{}, ErrNoEligible
+	}
+	index := s.choose(len(items))
+	if index < 0 || index >= len(items) {
+		return RandomResult{}, fmt.Errorf("random source returned invalid index")
+	}
+	return RandomResult{Item: items[index], EligibleCount: len(items), Category: category}, nil
+}
+
+func (s *Service) randomReply(ctx context.Context, tx Tx, updateID int64, msg identity.Message, actor Actor) error {
+	result, err := s.selectRandom(ctx, tx, actor, arguments(msg.Text))
+	if errors.Is(err, ErrNoEligible) {
+		return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID,
+			"Доступных чаёв по этому фильтру нет. Попробуйте /random без категории.", nil)
+	}
+	if errors.Is(err, domain.ErrInvalidItem) {
+		return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, "Категория слишком длинная.", nil)
+	}
+	if err != nil {
+		return err
+	}
+	filter := "все категории"
+	if result.Category != "" {
+		filter = "категория «" + result.Category + "»"
+	}
+	message := fmt.Sprintf("🎲 %s · %s. Выбрано из %d доступных (%s). Чаепитие не создано.",
+		result.Item.Name, result.Item.Category, result.EligibleCount, filter)
+	return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, message, nil)
 }
 
 func (s *Service) listReply(ctx context.Context, tx Tx, updateID int64, msg identity.Message, actor Actor, availableOnly bool) error {
@@ -393,4 +447,22 @@ func (s *Service) ListItems(ctx context.Context, chatID, telegramID int64, query
 		return nil, err
 	}
 	return items, tx.Commit(ctx)
+}
+
+// RandomItem selects from current AVAILABLE items; it does not change catalog or sessions.
+func (s *Service) RandomItem(ctx context.Context, chatID, telegramID int64, category string) (RandomResult, error) {
+	tx, err := s.store.Begin(ctx)
+	if err != nil {
+		return RandomResult{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	actor, err := tx.Actor(ctx, chatID, telegramID, "", false)
+	if err != nil {
+		return RandomResult{}, err
+	}
+	result, err := s.selectRandom(ctx, tx, actor, category)
+	if err != nil {
+		return RandomResult{}, err
+	}
+	return result, tx.Commit(ctx)
 }

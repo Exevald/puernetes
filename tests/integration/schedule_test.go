@@ -14,6 +14,7 @@ import (
 	adapterpostgres "github.com/Exevald/puernetes/internal/adapters/postgres"
 	identity "github.com/Exevald/puernetes/internal/identity/app"
 	scheduleapp "github.com/Exevald/puernetes/internal/schedule/app"
+	sessionapp "github.com/Exevald/puernetes/internal/sessions/app"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -72,6 +73,32 @@ func TestScheduleMaterializationDSTAndScope(t *testing.T) {
 	now = time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
 	verifyFoldSchedule(ctx, t, pool, service, input)
 	verifyScheduleTelegram(ctx, t, pool, service, rule.WorkspaceID)
+	verifyCombinedSchedule(ctx, t, pool, now)
+}
+
+func verifyCombinedSchedule(ctx context.Context, t *testing.T, pool *pgxpool.Pool, now time.Time) {
+	t.Helper()
+	service := sessionapp.New(adapterpostgres.NewSessionStore(pool), 777, func() time.Time { return now })
+	update := identity.Update{UpdateID: 40, Message: &identity.Message{Chat: identity.Chat{ID: -2001, Type: groupType},
+		From: &identity.User{ID: 11}, Text: "/schedule"}}
+	if _, err := service.Process(ctx, update); err != nil {
+		t.Fatal(err)
+	}
+	var payload string
+	if err := pool.QueryRow(ctx, `SELECT payload::text FROM telegram_outbound WHERE bot_id=777 AND update_id=40`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, "регулярно") || !strings.Contains(payload, "· 01.11 01:30 ·") {
+		t.Fatalf("schedule did not combine occurrences and rules: %s", payload)
+	}
+	other := identity.Update{UpdateID: 41, Message: &identity.Message{Chat: identity.Chat{ID: -2002, Type: groupType},
+		From: &identity.User{ID: 22}, Text: "/schedule"}}
+	if _, err := service.Process(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT payload::text FROM telegram_outbound WHERE bot_id=777 AND update_id=41`).Scan(&payload); err != nil || !strings.Contains(payload, "Запланированных чаепитий нет") || strings.Contains(payload, "регулярно") {
+		t.Fatalf("empty foreign schedule changed: %s %v", payload, err)
+	}
 }
 
 func verifySpringSchedule(ctx context.Context, t *testing.T, pool *pgxpool.Pool, service *scheduleapp.Service, ruleID, workspaceID string) {

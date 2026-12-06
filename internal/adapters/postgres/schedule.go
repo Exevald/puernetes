@@ -22,6 +22,9 @@ const (
 		r.timezone,r.local_time_minutes,r.weekdays_mask,r.duration_minutes,r.capacity,r.enabled,r.version`
 	listScheduleRulesQuery = `SELECT ` + scheduleRuleFields + ` FROM schedule_rule r
 		WHERE r.workspace_id=$1 AND r.enabled=true ORDER BY r.local_time_minutes,r.id`
+	sessionScheduleRulesQuery = `SELECT id,title,timezone,local_time_minutes,weekdays_mask
+		FROM schedule_rule WHERE workspace_id=$1 AND enabled=true
+		ORDER BY local_time_minutes,id LIMIT 20`
 	activeScheduleRefsQuery = `SELECT r.workspace_id,r.id FROM schedule_rule r
 		JOIN workspace w ON w.id=r.workspace_id WHERE r.enabled=true AND w.enabled=true ORDER BY r.workspace_id,r.id`
 	lockScheduleRuleQuery = `SELECT ` + scheduleRuleFields + ` FROM schedule_rule r
@@ -101,6 +104,23 @@ func (t *scheduleTx) Rules(ctx context.Context, workspaceID string) ([]domain.Ru
 	for rows.Next() {
 		rule, err := scanScheduleRule(rows)
 		if err != nil {
+			return nil, err
+		}
+		rules = append(rules, rule)
+	}
+	return rules, rows.Err()
+}
+
+func (t *sessionTx) ScheduleRules(ctx context.Context, workspaceID string) ([]sessionapp.ScheduleRulePreview, error) {
+	rows, err := t.tx.Query(ctx, sessionScheduleRulesQuery, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var rules []sessionapp.ScheduleRulePreview
+	for rows.Next() {
+		var rule sessionapp.ScheduleRulePreview
+		if err := rows.Scan(&rule.ID, &rule.Title, &rule.Timezone, &rule.LocalTimeMinutes, &rule.WeekdaysMask); err != nil {
 			return nil, err
 		}
 		rules = append(rules, rule)
