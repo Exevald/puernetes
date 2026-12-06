@@ -29,9 +29,23 @@ const (
 		JOIN workspace w ON w.id=r.workspace_id WHERE r.enabled=true AND w.enabled=true ORDER BY r.workspace_id,r.id`
 	lockScheduleRuleQuery = `SELECT ` + scheduleRuleFields + ` FROM schedule_rule r
 		JOIN workspace w ON w.id=r.workspace_id
-		WHERE r.workspace_id=$1 AND r.id=$2 AND r.enabled=true AND w.enabled=true FOR UPDATE OF r`
+		WHERE r.workspace_id=$1 AND r.id=$2 AND w.enabled=true FOR UPDATE OF r`
 	findScheduleOccurrenceQuery = `SELECT EXISTS(SELECT 1 FROM schedule_occurrence
 		WHERE schedule_rule_id=$1 AND occurrence_key=$2)`
+	offScheduleCandidatesQuery = `SELECT o.id,s.id,s.workspace_id,s.master_id,s.chat_id,s.thread_id,
+		s.title,s.tea_type,s.format,s.place,s.status,s.capacity,s.planned_at,s.started_at,
+		s.brewed_at,s.ready_at,s.completed_at,s.canceled_at,s.version,COALESCE(s.card_message_id,0)
+		FROM schedule_occurrence o JOIN tea_session s
+		ON s.workspace_id=o.workspace_id AND s.id=o.session_id
+		WHERE o.workspace_id=$1 AND o.schedule_rule_id=$2 AND o.status='SCHEDULED'
+		AND s.status='PLANNED' AND s.planned_at>$3
+		ORDER BY s.id FOR UPDATE OF o,s`
+	scheduleHasBookingQuery = `SELECT EXISTS(SELECT 1 FROM participation
+		WHERE workspace_id=$1 AND session_id=$2 AND rsvp IN ('GOING','LATER'))`
+	disableScheduleRuleQuery = `UPDATE schedule_rule SET enabled=false,version=version+1
+		WHERE workspace_id=$1 AND id=$2 AND version=$3 AND enabled=true`
+	cancelScheduleOccurrenceQuery = `UPDATE schedule_occurrence SET status='CANCELED'
+		WHERE workspace_id=$1 AND id=$2 AND status='SCHEDULED'`
 	insertScheduleOccurrenceQuery = `INSERT INTO schedule_occurrence
 		(workspace_id,schedule_rule_id,occurrence_key,session_id,scheduled_at)
 		VALUES($1,$2,$3,$4,$5)`
@@ -76,8 +90,65 @@ func (t *scheduleTx) Actor(ctx context.Context, chatID, telegramUserID int64, na
 	if errors.Is(err, sessionapp.ErrNotFound) {
 		return scheduleapp.Actor{}, scheduleapp.ErrNotFound
 	}
-	return scheduleapp.Actor{WorkspaceID: actor.WorkspaceID, UserID: actor.UserID,
+	return scheduleapp.Actor{WorkspaceID: actor.WorkspaceID, UserID: actor.UserID, Role: actor.Role,
 		Timezone: actor.Timezone, DefaultPlace: actor.DefaultPlace}, err
+}
+
+func (t *scheduleTx) OffCandidates(ctx context.Context, workspaceID, ruleID string, now time.Time) ([]scheduleapp.OffCandidate, error) {
+	rows, err := t.tx.Query(ctx, offScheduleCandidatesQuery, workspaceID, ruleID, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var candidates []scheduleapp.OffCandidate
+	for rows.Next() {
+		var candidate scheduleapp.OffCandidate
+		s := &candidate.Session
+		if err := rows.Scan(&candidate.OccurrenceID, &s.ID, &s.Workspace, &s.Master,
+			&s.ChatID, &s.ThreadID, &s.Title, &s.TeaType, &s.Format, &s.Place,
+			&s.Status, &s.Capacity, &s.PlannedAt, &s.StartedAt, &s.BrewedAt,
+			&s.ReadyAt, &s.CompletedAt, &s.CanceledAt, &s.Version, &s.CardMessageID); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, candidate)
+	}
+	return candidates, rows.Err()
+}
+
+func (t *scheduleTx) HasBooking(ctx context.Context, workspaceID, sessionID string) (bool, error) {
+	var booked bool
+	err := t.tx.QueryRow(ctx, scheduleHasBookingQuery, workspaceID, sessionID).Scan(&booked)
+	return booked, err
+}
+
+func (t *scheduleTx) DisableRule(ctx context.Context, rule domain.Rule, oldVersion int64) error {
+	tag, err := t.tx.Exec(ctx, disableScheduleRuleQuery, rule.WorkspaceID, rule.ID, oldVersion)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return domain.ErrRuleConflict
+	}
+	return nil
+}
+
+func (t *scheduleTx) CancelOccurrence(ctx context.Context, workspaceID, occurrenceID string) error {
+	tag, err := t.tx.Exec(ctx, cancelScheduleOccurrenceQuery, workspaceID, occurrenceID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return domain.ErrRuleConflict
+	}
+	return nil
+}
+
+func (t *scheduleTx) SaveSession(ctx context.Context, session *sessiondomain.Session) error {
+	return (&sessionTx{tx: t.tx}).SaveSession(ctx, session)
+}
+
+func (t *scheduleTx) SyncSessionJobs(ctx context.Context, session sessiondomain.Session, event string, now time.Time) error {
+	return (&sessionTx{tx: t.tx}).SyncSessionJobs(ctx, session, event, now)
 }
 
 func (t *scheduleTx) CreateRule(ctx context.Context, r *domain.Rule) error {

@@ -40,6 +40,7 @@ const (
 	deleteOldUpdateQuery   = `DELETE FROM telegram_update WHERE processed_at<$1 AND NOT EXISTS
 		(SELECT 1 FROM telegram_outbound o WHERE o.bot_id=telegram_update.bot_id AND o.update_id=telegram_update.update_id)`
 	deleteOldIntentObservationQuery = `DELETE FROM intent_observation WHERE created_at<$1`
+	deleteExpiredTeaImportQuery     = `DELETE FROM tea_import_draft WHERE expires_at<$1`
 )
 
 type RetentionStore struct{ pool *pgxpool.Pool }
@@ -107,6 +108,9 @@ func (s *RetentionStore) Prune(ctx context.Context, now time.Time) (int, error) 
 		return 0, err
 	}
 	if _, err := tx.Exec(ctx, deleteOldIntentObservationQuery, now.Add(-7*24*time.Hour)); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, deleteExpiredTeaImportQuery, now); err != nil {
 		return 0, err
 	}
 	return total, tx.Commit(ctx)

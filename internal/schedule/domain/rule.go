@@ -7,6 +7,7 @@ import (
 )
 
 var ErrInvalidRule = errors.New("invalid schedule rule")
+var ErrRuleConflict = errors.New("schedule rule changed")
 
 type Rule struct {
 	ID, WorkspaceID, MasterID, Title, TeaType, Place, Timezone string
@@ -20,6 +21,15 @@ type Rule struct {
 type Occurrence struct {
 	Key, LocalDate string
 	Start, End     time.Time
+}
+
+func (r *Rule) Disable(expectedVersion int64) error {
+	if !r.Enabled || r.Version != expectedVersion {
+		return ErrRuleConflict
+	}
+	r.Enabled = false
+	r.Version++
+	return nil
 }
 
 func (r Rule) Validate() error {

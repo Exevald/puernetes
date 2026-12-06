@@ -11,16 +11,21 @@ import (
 
 	identity "github.com/Exevald/puernetes/internal/identity/app"
 	"github.com/Exevald/puernetes/internal/schedule/domain"
+	"github.com/google/uuid"
 )
 
 const scheduleUsage = "Формат: /scheduleadd HH:MM daily|weekdays|mon,wed,fri [название]. По умолчанию длительность 20 минут."
+const staleScheduleButton = "Кнопка устарела"
 
 func Handles(update identity.Update) bool {
+	if update.Callback != nil {
+		return strings.HasPrefix(update.Callback.Data, "sc:off:")
+	}
 	if update.Message == nil || update.Message.Chat.Type == "private" {
 		return false
 	}
 	switch scheduleCommand(update.Message.Text) {
-	case "/scheduleadd", "/schedulerules":
+	case "/scheduleadd", "/schedulerules", "/scheduleoff":
 		return true
 	default:
 		return false
@@ -36,40 +41,59 @@ func scheduleCommand(text string) string {
 }
 
 func (s *Service) Process(ctx context.Context, update identity.Update) (identity.Result, error) {
-	if !Handles(update) || update.Message.From == nil || update.Message.From.IsBot {
-		return identity.Result{}, nil
+	result := identity.Result{}
+	if update.Callback != nil {
+		result.CallbackID = update.Callback.ID
 	}
-	msg := *update.Message
+	if !Handles(update) || (update.Message != nil && (update.Message.From == nil || update.Message.From.IsBot)) {
+		return result, nil
+	}
 	tx, err := s.store.Begin(ctx)
 	if err != nil {
-		return identity.Result{}, err
+		return result, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	inserted, err := tx.RecordUpdate(ctx, s.botID, update.UpdateID)
-	if err != nil || !inserted {
-		return identity.Result{}, err
+	if err != nil {
+		return result, err
 	}
-	switch scheduleCommand(msg.Text) {
-	case "/scheduleadd":
-		err = s.handleScheduleAdd(ctx, tx, update.UpdateID, msg)
-	case "/schedulerules":
-		var actor Actor
-		actor, err = tx.Actor(ctx, msg.Chat.ID, msg.From.ID, msg.From.FirstName, true)
-		if err == nil {
-			var rules []domain.Rule
-			rules, err = tx.Rules(ctx, actor.WorkspaceID)
-			if err == nil {
-				err = s.scheduleReply(ctx, tx, update.UpdateID, msg, renderScheduleRules(rules))
-			}
-		}
+	if !inserted {
+		result.CallbackText = "Уже обработано"
+		return result, nil
+	}
+	if update.Callback != nil {
+		result.CallbackText, err = s.handleScheduleOffCallback(ctx, tx, *update.Callback)
+	} else {
+		err = s.processScheduleMessage(ctx, tx, update.UpdateID, *update.Message)
 	}
 	if errors.Is(err, ErrNotFound) {
-		return identity.Result{}, nil
+		return result, nil
 	}
 	if err != nil {
-		return identity.Result{}, err
+		return result, err
 	}
-	return identity.Result{}, tx.Commit(ctx)
+	return result, tx.Commit(ctx)
+}
+
+func (s *Service) processScheduleMessage(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {
+	switch scheduleCommand(msg.Text) {
+	case "/scheduleadd":
+		return s.handleScheduleAdd(ctx, tx, updateID, msg)
+	case "/schedulerules":
+		actor, err := tx.Actor(ctx, msg.Chat.ID, msg.From.ID, msg.From.FirstName, true)
+		if err != nil {
+			return err
+		}
+		rules, err := tx.Rules(ctx, actor.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		return s.scheduleReply(ctx, tx, updateID, msg, renderScheduleRules(rules))
+	case "/scheduleoff":
+		return s.handleScheduleOffPreview(ctx, tx, updateID, msg)
+	default:
+		return nil
+	}
 }
 
 func (s *Service) handleScheduleAdd(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {
@@ -84,7 +108,64 @@ func (s *Service) handleScheduleAdd(ctx context.Context, tx Tx, updateID int64, 
 	if err != nil {
 		return err
 	}
-	return s.scheduleReply(ctx, tx, updateID, msg, "Регулярное чаепитие сохранено: #"+rule.ID[:8])
+	return s.scheduleReply(ctx, tx, updateID, msg, "Регулярное чаепитие сохранено: "+rule.ID)
+}
+
+func (s *Service) handleScheduleOffPreview(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {
+	fields := strings.Fields(msg.Text)
+	if len(fields) != 2 {
+		return s.scheduleReply(ctx, tx, updateID, msg, "Формат: /scheduleoff <UUID правила>.")
+	}
+	if _, err := uuid.Parse(fields[1]); err != nil {
+		return s.scheduleReply(ctx, tx, updateID, msg, "Укажите полный UUID правила из /schedulerules.")
+	}
+	preview, err := s.previewOffInTx(ctx, tx, msg.Chat.ID, msg.From.ID, msg.From.FirstName, true, fields[1])
+	if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) {
+		return s.scheduleReply(ctx, tx, updateID, msg, "Правило не найдено или нет доступа.")
+	}
+	if errors.Is(err, domain.ErrRuleConflict) {
+		return s.scheduleReply(ctx, tx, updateID, msg, "Правило уже отключено.")
+	}
+	if err != nil {
+		return err
+	}
+	if preview.HasBooking {
+		return s.scheduleReply(ctx, tx, updateID, msg, "У будущих встреч этой серии есть брони. Сначала отмените их вручную; правило пока действует.")
+	}
+	text := fmt.Sprintf("Отключить правило «%s»? Будущих свободных встреч будет отменено: %d. Прошедшие и начатые встречи сохранятся.",
+		preview.Rule.Title, preview.Future)
+	button := identity.Button{Text: "Отключить правило", Data: fmt.Sprintf("sc:off:%s:%d", preview.Rule.ID, preview.Rule.Version)}
+	return s.scheduleReplyMarkup(ctx, tx, updateID, msg, text, [][]identity.Button{{button}})
+}
+
+func (s *Service) handleScheduleOffCallback(ctx context.Context, tx Tx, cb identity.CallbackQuery) (string, error) {
+	if cb.From.IsBot || cb.Message == nil || cb.Message.Chat.Type == "private" || len(cb.Data) > 64 {
+		return "Кнопка недоступна", nil
+	}
+	parts := strings.Split(cb.Data, ":")
+	if len(parts) != 4 || parts[0] != "sc" || parts[1] != "off" {
+		return staleScheduleButton, nil
+	}
+	if _, err := uuid.Parse(parts[2]); err != nil {
+		return staleScheduleButton, nil
+	}
+	version, err := strconv.ParseInt(parts[3], 10, 64)
+	if err != nil || version < 1 {
+		return staleScheduleButton, nil
+	}
+	count, err := s.disableInTx(ctx, tx, cb.Message.Chat.ID, cb.From.ID, cb.From.FirstName, true, parts[2], version)
+	switch {
+	case errors.Is(err, ErrBooked):
+		return "Появились брони. Правило не отключено", nil
+	case errors.Is(err, ErrForbidden), errors.Is(err, ErrNotFound):
+		return "Нет доступа к правилу", nil
+	case errors.Is(err, domain.ErrRuleConflict):
+		return staleScheduleButton, nil
+	case err != nil:
+		return "", err
+	default:
+		return fmt.Sprintf("Правило отключено, встреч отменено: %d", count), nil
+	}
 }
 
 func parseScheduleAdd(msg identity.Message) (CreateInput, error) {
@@ -144,9 +225,9 @@ func renderScheduleRules(rules []domain.Rule) string {
 		if title == "" {
 			title = "Чай пока не выбран"
 		}
-		lines = append(lines, fmt.Sprintf("%s · %02d:%02d · дни %s · #%s",
+		lines = append(lines, fmt.Sprintf("%s · %02d:%02d · дни %s · %s",
 			title, rule.LocalTimeMinutes/60, rule.LocalTimeMinutes%60,
-			weekdaysLabel(rule.WeekdaysMask), rule.ID[:8]))
+			weekdaysLabel(rule.WeekdaysMask), rule.ID))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -169,8 +250,16 @@ func weekdaysLabel(mask int) string {
 }
 
 func (s *Service) scheduleReply(ctx context.Context, tx Tx, updateID int64, msg identity.Message, text string) error {
-	payload, err := json.Marshal(identity.SendMessageRequest{
-		ChatID: msg.Chat.ID, MessageThreadID: msg.MessageThreadID, Text: text})
+	return s.scheduleReplyMarkup(ctx, tx, updateID, msg, text, nil)
+}
+
+func (s *Service) scheduleReplyMarkup(ctx context.Context, tx Tx, updateID int64,
+	msg identity.Message, text string, rows [][]identity.Button) error {
+	request := identity.SendMessageRequest{ChatID: msg.Chat.ID, MessageThreadID: msg.MessageThreadID, Text: text}
+	if len(rows) > 0 {
+		request.ReplyMarkup = &identity.Markup{InlineKeyboard: rows}
+	}
+	payload, err := json.Marshal(request)
 	if err != nil {
 		return err
 	}

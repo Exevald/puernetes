@@ -19,6 +19,15 @@ type Actor struct {
 	Role        string
 }
 
+type ImportDraft struct {
+	ID, WorkspaceID, ActorID, Status string
+	ChatID                           int64
+	Items                            []ImportLine
+	Issues                           []ImportIssue
+	ResultItemIDs                    []string
+	ExpiresAt                        time.Time
+}
+
 type Store interface {
 	Begin(context.Context) (Tx, error)
 }
@@ -37,4 +46,8 @@ type Tx interface {
 	AuditAvailability(context.Context, Actor, domain.Item, domain.Status, string) error
 	Event(context.Context, string, domain.Item, string, time.Time) error
 	Reply(context.Context, int64, int64, int64, int64, []byte) error
+	ExistingTeaNames(context.Context, string, []string) (map[string]bool, error)
+	CreateImportDraft(context.Context, ImportDraft) (ImportDraft, error)
+	FindImportDraft(context.Context, string, string) (ImportDraft, error)
+	ConfirmImportDraft(context.Context, ImportDraft, []string, time.Time) error
 }

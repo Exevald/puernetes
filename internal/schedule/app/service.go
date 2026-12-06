@@ -7,12 +7,26 @@ import (
 	"time"
 
 	"github.com/Exevald/puernetes/internal/schedule/domain"
+	sessiondomain "github.com/Exevald/puernetes/internal/sessions/domain"
 )
 
 var ErrNotFound = errors.New("schedule scope not found")
+var ErrForbidden = errors.New("not allowed to manage this schedule")
+var ErrBooked = errors.New("schedule has reserved future sessions")
 
 type Actor struct {
-	WorkspaceID, UserID, Timezone, DefaultPlace string
+	WorkspaceID, UserID, Role, Timezone, DefaultPlace string
+}
+
+type OffCandidate struct {
+	OccurrenceID string
+	Session      sessiondomain.Session
+}
+
+type OffPreview struct {
+	Rule       domain.Rule
+	Future     int
+	HasBooking bool
 }
 
 type CreateInput struct {
@@ -40,6 +54,12 @@ type Tx interface {
 	RuleForUpdate(context.Context, RuleRef) (domain.Rule, error)
 	CreateOccurrence(context.Context, domain.Rule, domain.Occurrence, time.Time) (bool, error)
 	Event(context.Context, string, string, string, int64, string, time.Time) error
+	OffCandidates(context.Context, string, string, time.Time) ([]OffCandidate, error)
+	HasBooking(context.Context, string, string) (bool, error)
+	DisableRule(context.Context, domain.Rule, int64) error
+	CancelOccurrence(context.Context, string, string) error
+	SaveSession(context.Context, *sessiondomain.Session) error
+	SyncSessionJobs(context.Context, sessiondomain.Session, string, time.Time) error
 	RecordUpdate(context.Context, int64, int64) (bool, error)
 	Reply(context.Context, int64, int64, string, int64, int64, []byte) error
 }
@@ -148,6 +168,9 @@ func (s *Service) materializeRule(ctx context.Context, ref RuleRef, now time.Tim
 	}
 	if err != nil {
 		return 0, err
+	}
+	if !rule.Enabled {
+		return 0, nil
 	}
 	occurrences, err := rule.Occurrences(now, 14)
 	if err != nil {

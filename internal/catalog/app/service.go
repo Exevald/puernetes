@@ -21,6 +21,7 @@ const (
 	privateChatType  = "private"
 	stockCommand     = "/stock"
 	staleButtonReply = "Кнопка устарела"
+	noCatalogAccess  = "Нет доступа"
 )
 
 type Service struct {
@@ -65,7 +66,7 @@ func Handles(update identity.Update) bool {
 		return false
 	}
 	switch command(update.Message.Text) {
-	case stockCommand, "/catalog", "/teaadd", "/teastatus", "/random":
+	case stockCommand, "/catalog", "/teaadd", "/teastatus", "/random", "/teaimport":
 		return true
 	default:
 		return false
@@ -118,6 +119,8 @@ func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identi
 		return s.listReply(ctx, tx, updateID, msg, actor, command(msg.Text) == stockCommand)
 	case "/random":
 		return s.randomReply(ctx, tx, updateID, msg, actor)
+	case "/teaimport":
+		return s.importPreview(ctx, tx, updateID, msg, actor)
 	case "/teaadd":
 		if actor.Role != adminRole {
 			return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, "Каталог меняет администратор.", nil)
@@ -251,6 +254,9 @@ func (s *Service) callback(ctx context.Context, tx Tx, updateID int64, cb identi
 	if cb.From.IsBot || cb.Message == nil || cb.Message.Chat.Type == privateChatType || len(cb.Data) > 64 {
 		return "Кнопка недоступна", nil
 	}
+	if strings.HasPrefix(cb.Data, "cat:import:") {
+		return s.confirmImport(ctx, tx, updateID, cb)
+	}
 	parts := strings.Split(cb.Data, ":")
 	if len(parts) != 4 || parts[0] != "cat" {
 		return staleButtonReply, nil
@@ -267,7 +273,7 @@ func (s *Service) callback(ctx context.Context, tx Tx, updateID int64, cb identi
 	}
 	actor, err := tx.Actor(ctx, cb.Message.Chat.ID, cb.From.ID, cb.From.FirstName, false)
 	if errors.Is(err, ErrNotFound) {
-		return "Нет доступа", nil
+		return noCatalogAccess, nil
 	}
 	if err != nil {
 		return "", err

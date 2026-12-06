@@ -74,6 +74,7 @@ func TestScheduleMaterializationDSTAndScope(t *testing.T) {
 	verifyFoldSchedule(ctx, t, pool, service, input)
 	verifyScheduleTelegram(ctx, t, pool, service, rule.WorkspaceID)
 	verifyCombinedSchedule(ctx, t, pool, now)
+	verifyScheduleOff(ctx, t, pool, service, now)
 }
 
 func verifyCombinedSchedule(ctx context.Context, t *testing.T, pool *pgxpool.Pool, now time.Time) {
