@@ -17,13 +17,18 @@ type Chat struct {
 }
 
 type Message struct {
-	MessageID       int64  `json:"message_id"`
-	Date            int64  `json:"date,omitempty"`
-	MessageThreadID int64  `json:"message_thread_id,omitempty"`
-	From            *User  `json:"from,omitempty"`
-	Chat            Chat   `json:"chat"`
-	Text            string `json:"text,omitempty"`
-	MigrateToChatID int64  `json:"migrate_to_chat_id,omitempty"`
+	MessageID       int64     `json:"message_id"`
+	Date            int64     `json:"date,omitempty"`
+	MessageThreadID int64     `json:"message_thread_id,omitempty"`
+	From            *User     `json:"from,omitempty"`
+	Chat            Chat      `json:"chat"`
+	Text            string    `json:"text,omitempty"`
+	MigrateToChatID int64     `json:"migrate_to_chat_id,omitempty"`
+	ForwardOrigin   *struct{} `json:"forward_origin,omitempty"`
+	ReplyToMessage  *struct {
+		MessageID int64 `json:"message_id"`
+	} `json:"reply_to_message,omitempty"`
+	Quote *struct{} `json:"quote,omitempty"`
 }
 
 type CallbackQuery struct {
@@ -42,11 +47,12 @@ type ChatMemberUpdated struct {
 }
 
 type Update struct {
-	UpdateID     int64              `json:"update_id"`
-	Message      *Message           `json:"message,omitempty"`
-	Callback     *CallbackQuery     `json:"callback_query,omitempty"`
-	MyChatMember *ChatMemberUpdated `json:"my_chat_member,omitempty"`
-	ChatMember   *ChatMemberUpdated `json:"chat_member,omitempty"`
+	UpdateID      int64              `json:"update_id"`
+	Message       *Message           `json:"message,omitempty"`
+	EditedMessage *Message           `json:"edited_message,omitempty"`
+	Callback      *CallbackQuery     `json:"callback_query,omitempty"`
+	MyChatMember  *ChatMemberUpdated `json:"my_chat_member,omitempty"`
+	ChatMember    *ChatMemberUpdated `json:"chat_member,omitempty"`
 }
 
 type Button struct {

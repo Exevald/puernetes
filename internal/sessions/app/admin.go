@@ -42,6 +42,11 @@ func parseWorkspaceChange(cmd, arg string) (workspaceChange, bool) {
 			return workspaceChange{}, false
 		}
 		return workspaceChange{"retention_days", arg, fmt.Sprintf("Хранение подробной истории: %d дней", days)}, true
+	case commandNLP:
+		if arg != "off" && arg != "shadow" {
+			return workspaceChange{}, false
+		}
+		return workspaceChange{"nlp_mode", strings.ToUpper(arg), "Режим анализа сообщений: " + arg}, true
 	default:
 		return workspaceChange{}, false
 	}
@@ -99,5 +104,5 @@ func (s *Service) finishAdminChange(ctx context.Context, tx Tx, updateID int64, 
 
 func (s *Service) adminUsage(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {
 	return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID,
-		"Формат: /timezone Europe/Moscow; /groupplace Кухня (или off); /dmflag on|off; /retention 30..365; /role user_id ADMIN|MEMBER")
+		"Формат: /timezone Europe/Moscow; /groupplace Кухня (или off); /dmflag on|off; /retention 30..365; /role user_id ADMIN|MEMBER; /nlp off|shadow")
 }

@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	workspaceSettingsLockQuery = `SELECT timezone,default_place,dm_notifications_enabled,retention_days
+	workspaceSettingsLockQuery = `SELECT timezone,default_place,dm_notifications_enabled,retention_days,nlp_mode
 		FROM workspace WHERE id=$1 AND enabled=true FOR UPDATE`
 	setTimezoneQuery = `UPDATE workspace SET timezone=$2,settings_version=settings_version+1
 		WHERE id=$1 RETURNING settings_version`
@@ -18,6 +18,8 @@ const (
 	setDMFlagQuery = `UPDATE workspace SET dm_notifications_enabled=$2::boolean,settings_version=settings_version+1
 		WHERE id=$1 RETURNING settings_version`
 	setRetentionQuery = `UPDATE workspace SET retention_days=$2::integer,settings_version=settings_version+1
+		WHERE id=$1 RETURNING settings_version`
+	setNLPModeQuery = `UPDATE workspace SET nlp_mode=$2,settings_version=settings_version+1
 		WHERE id=$1 RETURNING settings_version`
 	memberRoleLockQuery = `SELECT m.role,m.user_id FROM membership m JOIN app_user u ON u.id=m.user_id
 		WHERE m.workspace_id=$1 AND u.tg_user_id=$2 AND m.status='ACTIVE' AND m.observed_at IS NOT NULL FOR UPDATE`
@@ -33,7 +35,8 @@ func (t *sessionTx) WorkspaceSetting(ctx context.Context, workspaceID, key, valu
 	var timezone, place string
 	var dm bool
 	var retention int
-	err = t.tx.QueryRow(ctx, workspaceSettingsLockQuery, workspaceID).Scan(&timezone, &place, &dm, &retention)
+	var nlpMode string
+	err = t.tx.QueryRow(ctx, workspaceSettingsLockQuery, workspaceID).Scan(&timezone, &place, &dm, &retention, &nlpMode)
 	if err != nil {
 		return "", 0, err
 	}
@@ -47,6 +50,8 @@ func (t *sessionTx) WorkspaceSetting(ctx context.Context, workspaceID, key, valu
 		old, query = fmt.Sprint(dm), setDMFlagQuery
 	case "retention_days":
 		old, query = fmt.Sprint(retention), setRetentionQuery
+	case "nlp_mode":
+		old, query = nlpMode, setNLPModeQuery
 	default:
 		return "", 0, errors.New("unknown workspace setting")
 	}

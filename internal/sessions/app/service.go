@@ -29,7 +29,9 @@ const (
 	commandDMFlag     = "/dmflag"
 	commandRetention  = "/retention"
 	commandRole       = "/role"
+	commandNLP        = "/nlp"
 	offValue          = "off"
+	privateChatType   = "private"
 )
 
 type Service struct {
@@ -52,13 +54,19 @@ func New(store Store, botID int64, now func() time.Time, requestTTL ...time.Dura
 
 func Handles(update identity.Update) bool {
 	if update.Callback != nil {
-		return strings.HasPrefix(update.Callback.Data, "s:") || strings.HasPrefix(update.Callback.Data, "r:")
+		return strings.HasPrefix(update.Callback.Data, "s:") || strings.HasPrefix(update.Callback.Data, "r:") || strings.HasPrefix(update.Callback.Data, "sh:")
 	}
-	if update.Message == nil || update.Message.Chat.Type == "private" {
+	if update.Message == nil {
 		return false
 	}
+	if update.Message.Chat.Type == privateChatType {
+		return Command(update.Message.Text) == "/shadow"
+	}
+	if update.Message.Text != "" && !strings.HasPrefix(strings.TrimSpace(update.Message.Text), "/") {
+		return true
+	}
 	switch Command(update.Message.Text) {
-	case commandShu, commandTea, "/now", "/schedule", "/stats", "/status", commandTimezone, commandGroupPlace, commandDMFlag, commandRetention, commandRole, "/ready", "/finish", "/cancel", "/repeat", "/request", "/settea", "/time", "/place", "/capacity", "/format", commandTimer, commandTimerPreset, commandNotify, commandQuiet:
+	case commandShu, commandTea, "/now", "/schedule", "/stats", "/status", commandTimezone, commandGroupPlace, commandDMFlag, commandRetention, commandRole, commandNLP, "/ready", "/finish", "/cancel", "/repeat", "/request", "/settea", "/time", "/place", "/capacity", "/format", commandTimer, commandTimerPreset, commandNotify, commandQuiet:
 		return true
 	default:
 		return false
@@ -84,14 +92,29 @@ func (s *Service) Process(ctx context.Context, update identity.Update) (identity
 		return result, nil
 	}
 	if update.Message != nil {
-		err = s.message(ctx, tx, update.UpdateID, *update.Message)
+		err = s.processMessage(ctx, tx, update.UpdateID, *update.Message)
 	} else if update.Callback != nil {
-		result.CallbackText, err = s.callback(ctx, tx, update.UpdateID, *update.Callback)
+		if strings.HasPrefix(update.Callback.Data, "sh:") {
+			result.CallbackText, err = s.shadowCallback(ctx, tx, update.UpdateID, *update.Callback)
+		} else {
+			result.CallbackText, err = s.callback(ctx, tx, update.UpdateID, *update.Callback)
+		}
 	}
 	if err != nil {
 		return result, err
 	}
 	return result, tx.Commit(ctx)
+}
+
+func (s *Service) processMessage(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {
+	switch {
+	case msg.Chat.Type == privateChatType:
+		return s.shadowReview(ctx, tx, updateID, msg)
+	case msg.Text != "" && !strings.HasPrefix(strings.TrimSpace(msg.Text), "/"):
+		return s.observeIntent(ctx, tx, msg)
+	default:
+		return s.message(ctx, tx, updateID, msg)
+	}
 }
 
 func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {
@@ -132,7 +155,7 @@ func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identi
 		return s.createRequest(ctx, tx, updateID, actor, msg.Chat.ID, msg.MessageThreadID, arguments(msg.Text))
 	case commandTimerPreset, commandNotify, commandQuiet:
 		return s.adminSettingsCommand(ctx, tx, updateID, actor, msg)
-	case commandTimezone, commandGroupPlace, commandDMFlag, commandRetention, commandRole:
+	case commandTimezone, commandGroupPlace, commandDMFlag, commandRetention, commandRole, commandNLP:
 		return s.workspaceAdminCommand(ctx, tx, updateID, actor, msg)
 	default:
 		return s.masterCommand(ctx, tx, updateID, actor, msg)
