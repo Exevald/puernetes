@@ -19,6 +19,7 @@ import (
 	catalogapp "github.com/Exevald/puernetes/internal/catalog/app"
 	"github.com/Exevald/puernetes/internal/config"
 	factsapp "github.com/Exevald/puernetes/internal/facts/app"
+	"github.com/Exevald/puernetes/internal/facts/gemini"
 	factsource "github.com/Exevald/puernetes/internal/facts/source"
 	identity "github.com/Exevald/puernetes/internal/identity/app"
 	miniapp "github.com/Exevald/puernetes/internal/miniapp/app"
@@ -169,18 +170,6 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	if err := service.Bootstrap(ctx); err != nil {
 		return nil, err
 	}
-	if cfg.FactsEnabled {
-		seed, err := factsource.Seed()
-		if err != nil {
-			return nil, err
-		}
-		seedCtx, seedCancel := context.WithTimeout(ctx, 15*time.Second)
-		_, err = facts.Ingest(seedCtx, seed)
-		seedCancel()
-		if err != nil {
-			return nil, fmt.Errorf("seed facts: %w", err)
-		}
-	}
 	commandCtx, commandCancel := context.WithTimeout(ctx, 10*time.Second)
 	if err := client.SetCommands(commandCtx); err != nil {
 		log.Warn("Telegram command registration failed", "operation", "set_commands", "error", err)
@@ -201,8 +190,14 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	workers.Add(1)
 	go func() { defer workers.Done(); bootstrap.MaterializeSchedules(ctx, schedule, log) }()
 	if cfg.FactsEnabled {
+		var enricher *factsapp.Enricher
+		if cfg.GeminiAPIKey != "" {
+			enricher = bootstrap.NewFactEnricher(factsource.New(nil), gemini.New(cfg.GeminiAPIKey, cfg.GeminiModel, nil), factStore, time.Now)
+		} else {
+			log.Info("fact enrichment disabled: GEMINI_API_KEY is unset")
+		}
 		workers.Add(1)
-		go func() { defer workers.Done(); bootstrap.Facts(ctx, facts, factsource.New(nil), log, time.Now) }()
+		go func() { defer workers.Done(); bootstrap.EnrichedFacts(ctx, facts, enricher, log, time.Now) }()
 	}
 	workers.Add(1)
 	go func() {

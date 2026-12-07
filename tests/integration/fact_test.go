@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,10 @@ import (
 )
 
 const manualFactKind = "manual_fact"
+const factTestChina = "China"
+const factTestTeaBowl = "Tea Bowl"
+const factTestCultureField = "culture"
+const factTestTitleField = "title"
 
 //nolint:gocognit,gocyclo // The same database lifecycle exercises scheduling, rights, delivery, and replay.
 func TestDailyAndManualFacts(t *testing.T) {
@@ -63,6 +68,55 @@ func TestDailyAndManualFacts(t *testing.T) {
 	if count, err := service.Ingest(ctx, items); err != nil || count != len(items) || count < 30 {
 		t.Fatalf("ingest: %d %v", count, err)
 	}
+	if count, err := service.Materialize(ctx); err != nil || count != 0 {
+		t.Fatalf("legacy facts must be hidden: %d %v", count, err)
+	}
+	if _, err := service.Process(ctx, identity.Update{UpdateID: 1, Message: &identity.Message{
+		From: &identity.User{ID: 11, FirstName: testAdminName}, Chat: identity.Chat{ID: -2001, Type: groupType}, Text: "/facts publish",
+	}}); err != nil {
+		t.Fatalf("manual request with only legacy facts: %v", err)
+	}
+	var legacyDeliveries int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM fact_delivery`).Scan(&legacyDeliveries); err != nil || legacyDeliveries != 0 {
+		t.Fatalf("legacy fact reserved: %d %v", legacyDeliveries, err)
+	}
+	record := facts.SourceRecord{Provider: "met", ExternalID: "9001", SourceURL: "https://www.metmuseum.org/art/collection/search/9001", Category: facts.CategoryTea, Revision: strings.Repeat("a", 64), Fields: map[string]string{factTestTitleField: factTestTeaBowl, factTestCultureField: factTestChina}}
+	claimed, err := store.ClaimRecord(ctx, record, facts.GenerationVersion, now)
+	if err != nil || !claimed {
+		t.Fatalf("claim source: %v %v", claimed, err)
+	}
+	claimed, err = store.ClaimRecord(ctx, record, facts.GenerationVersion, now)
+	if err != nil || claimed {
+		t.Fatalf("duplicate source claim: %v %v", claimed, err)
+	}
+	draft := facts.Draft{TextRU: "Чашу для чая изготовили в Китае. Каталог музея описывает её форму и материал; предмет показывает, как чайная посуда соединяла повседневный обиход и ремесло.", Evidence: []facts.Evidence{{Field: factTestTitleField, Quote: factTestTeaBowl}, {Field: factTestCultureField, Quote: factTestChina}}}
+	if err := store.AcceptRecord(ctx, record, draft, facts.GenerationVersion, now); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err = store.ClaimRecord(ctx, record, facts.GenerationVersion, now.Add(time.Hour))
+	if err != nil || claimed {
+		t.Fatalf("accepted source reprocessed: %v %v", claimed, err)
+	}
+	richSource := factRecordSource{records: []facts.SourceRecord{{Provider: "cleveland", ExternalID: "9002", SourceURL: "https://clevelandart.org/art/9002", Category: facts.CategoryTea, Fields: map[string]string{factTestTitleField: factTestTeaBowl, factTestCultureField: factTestChina}}}}
+	enricher := facts.NewEnricher(richSource, factRecordWriter{draft: draft}, store, func() time.Time { return now })
+	if accepted, rejected, err := enricher.Run(ctx); err != nil || accepted != 1 || rejected != 0 {
+		t.Fatalf("enrichment: accepted=%d rejected=%d err=%v", accepted, rejected, err)
+	}
+	if accepted, _, err := enricher.Run(ctx); err != nil || accepted != 0 {
+		t.Fatalf("enrichment replay: accepted=%d err=%v", accepted, err)
+	}
+	for i := 2; i < 30; i++ {
+		category := facts.CategoryTea
+		if i >= 21 {
+			category = facts.CategoryCulture
+		}
+		_, err := pool.Exec(ctx, `INSERT INTO fact(category,text_ru,source_url,source_id,content_hash,publishable,provider,evidence,generation_version)
+		VALUES($1,$2,'https://www.metmuseum.org/art/collection/search/1',$3,$3,true,'met','[]','integration')`,
+			category, fmt.Sprintf("Подробная проверенная заметка о предмете %d: форма, материал и происхождение подтверждены каталогом музея.", i), fmt.Sprintf("rich-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	if count, err := service.Materialize(ctx); err != nil || count != 1 {
 		t.Fatalf("daily schedule: %d %v", count, err)
 	}
@@ -85,8 +139,15 @@ func TestDailyAndManualFacts(t *testing.T) {
 	if err != nil || job.Kind != "daily_fact" {
 		t.Fatalf("daily claim: %+v %v", job, err)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE fact_delivery SET fact_id=(SELECT id FROM fact WHERE publishable=false LIMIT 1) WHERE id=$1`, job.ResourceID); err != nil {
+		t.Fatal(err)
+	}
 	if err := bootstrap.DeliverFact(ctx, store, client, job, now, true); err != nil {
 		t.Fatal(err)
+	}
+	var deliveredRich bool
+	if err := pool.QueryRow(ctx, `SELECT f.publishable FROM fact_delivery d JOIN fact f ON f.id=d.fact_id WHERE d.id=$1`, job.ResourceID).Scan(&deliveredRich); err != nil || !deliveredRich {
+		t.Fatalf("pending legacy fact not reassigned: %v %v", deliveredRich, err)
 	}
 	message := func(updateID, userID, chatID int64, command string) identity.Update {
 		return identity.Update{UpdateID: updateID, Message: &identity.Message{From: &identity.User{ID: userID, FirstName: testAdminName},
@@ -212,4 +273,44 @@ func TestDailyAndManualFacts(t *testing.T) {
 			t.Fatalf("DST due %s: %s vs %s: %v", tc.date, due, tc.due, err)
 		}
 	}
+	previousRevision := record.Revision
+	record.Revision = strings.Repeat("b", 64)
+	claimed, err = store.ClaimRecord(ctx, record, facts.GenerationVersion, now)
+	if err != nil || !claimed {
+		t.Fatalf("changed source claim: %v %v", claimed, err)
+	}
+	var disabledBeforeRegeneration bool
+	if err := pool.QueryRow(ctx, `SELECT NOT publishable FROM fact WHERE source_id=$1`, "met:9001:"+previousRevision[:16]).Scan(&disabledBeforeRegeneration); err != nil || !disabledBeforeRegeneration {
+		t.Fatalf("stale revision remained publishable: %v %v", disabledBeforeRegeneration, err)
+	}
+	draft.TextRU += " Обновлённое описание подтверждено каталогом."
+	if err := store.AcceptRecord(ctx, record, draft, facts.GenerationVersion, now); err != nil {
+		t.Fatal(err)
+	}
+	var oldActive, newActive bool
+	if err := pool.QueryRow(ctx, `SELECT publishable FROM fact WHERE source_id=$1`, "met:9001:"+previousRevision[:16]).Scan(&oldActive); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT publishable FROM fact WHERE source_id=$1`, "met:9001:"+record.Revision[:16]).Scan(&newActive); err != nil {
+		t.Fatal(err)
+	}
+	if oldActive || !newActive {
+		t.Fatalf("revision availability: old=%v new=%v", oldActive, newActive)
+	}
+}
+
+type factRecordSource struct{ records []facts.SourceRecord }
+
+func (s factRecordSource) CollectRecords(context.Context) ([]facts.SourceRecord, error) {
+	return s.records, nil
+}
+
+type factRecordWriter struct{ draft facts.Draft }
+
+func (w factRecordWriter) Generate(context.Context, facts.SourceRecord) (facts.Draft, error) {
+	return w.draft, nil
+}
+
+func (w factRecordWriter) Verify(context.Context, facts.SourceRecord, facts.Draft) (bool, error) {
+	return true, nil
 }

@@ -27,6 +27,8 @@ type Config struct {
 	MiniAppSecret    string
 	MiniAppStaticDir string
 	FactsEnabled     bool
+	GeminiAPIKey     string
+	GeminiModel      string
 	AllowedChats     map[int64]int64 // chat ID -> bootstrap administrator Telegram user ID
 	RequestTTL       time.Duration
 }
@@ -53,6 +55,8 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 		MiniAppSecret:    get("MINI_APP_SESSION_SECRET", ""),
 		MiniAppStaticDir: get("MINI_APP_STATIC_DIR", "web/dist"),
 		FactsEnabled:     true,
+		GeminiAPIKey:     get("GEMINI_API_KEY", ""),
+		GeminiModel:      get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
 		AllowedChats:     make(map[int64]int64),
 		RequestTTL:       time.Hour,
 	}

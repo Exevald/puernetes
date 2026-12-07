@@ -195,7 +195,7 @@ func localDay(now time.Time, zone *time.Location) time.Time {
 func (s *Service) Ingest(ctx context.Context, candidates []Candidate) (int, error) {
 	count := 0
 	for _, candidate := range candidates {
-		if candidate.Category != "TEA" && candidate.Category != "CULTURE" ||
+		if candidate.Category != CategoryTea && candidate.Category != CategoryCulture ||
 			len([]rune(candidate.TextRU)) < 10 || len([]rune(candidate.TextRU)) > 320 ||
 			!strings.HasPrefix(candidate.SourceURL, "https://") || candidate.SourceID == "" {
 			continue

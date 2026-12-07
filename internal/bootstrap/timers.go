@@ -79,11 +79,20 @@ func knownTimerKind(kind string) bool {
 
 func DeliverFact(ctx context.Context, store *postgres.FactStore, client *telegram.Client,
 	job postgres.TimerJob, now time.Time, enabled bool) error {
+	if enabled {
+		available, err := store.ReassignJob(ctx, job)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return store.FinishJob(ctx, job, "SKIPPED", 0, now)
+		}
+	}
 	message, err := store.LoadJob(ctx, job)
 	if err != nil {
 		return err
 	}
-	if message.Status != "PENDING" || !enabled || !message.WorkspaceEnabled ||
+	if message.Status != "PENDING" || !enabled || !message.Publishable || !message.WorkspaceEnabled ||
 		(job.Kind == factDailyKind && !message.DailyEnabled) ||
 		(job.ExpiresAt != nil && now.After(*job.ExpiresAt)) {
 		return store.FinishJob(ctx, job, "SKIPPED", 0, now)

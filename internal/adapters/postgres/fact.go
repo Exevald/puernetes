@@ -21,13 +21,16 @@ const (
 	factSetSettingQuery = `UPDATE workspace SET facts_enabled=$2,facts_local_time_minute=$3 WHERE id=$1`
 	factInsertQuery     = `INSERT INTO fact(category,text_ru,source_url,source_id,content_hash)
 		VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`
-	factCountQuery       = `SELECT count(*) FROM fact`
+	factCountQuery       = `SELECT count(*) FILTER (WHERE category='TEA'),count(*) FILTER (WHERE category='CULTURE') FROM fact WHERE publishable=true`
 	factDailyExistsQuery = `SELECT EXISTS(SELECT 1 FROM fact_delivery
 		WHERE workspace_id=$1 AND local_date=$2 AND kind='DAILY')`
 	factChoiceQuery = `SELECT f.id FROM fact f LEFT JOIN fact_delivery d
 		ON d.fact_id=f.id AND d.workspace_id=$1 AND d.status IN ('PENDING','SENT','UNCERTAIN')
+		WHERE f.publishable=true AND ($3='' OR f.category=$3)
 		GROUP BY f.id ORDER BY max(d.local_date) ASC NULLS FIRST,
 		md5(f.id::text || $1::text || $2::date::text) LIMIT 1`
+	factTopicCountQuery = `SELECT count(*) FILTER (WHERE f.category='TEA'),count(*) FILTER (WHERE f.category='CULTURE')
+		FROM fact_delivery d JOIN fact f ON f.id=d.fact_id WHERE d.workspace_id=$1 AND f.publishable=true AND d.status IN ('PENDING','SENT','UNCERTAIN')`
 	factDailyInsertQuery = `INSERT INTO fact_delivery(workspace_id,fact_id,local_date,kind)
 		VALUES($1,$2,$3,'DAILY') ON CONFLICT DO NOTHING RETURNING id`
 	factManualInsertQuery = `INSERT INTO fact_delivery(workspace_id,fact_id,local_date,kind,bot_id,update_id,thread_id)
@@ -35,14 +38,16 @@ const (
 	factJobInsertQuery = `INSERT INTO timer_job(workspace_id,kind,resource_id,due_at,expires_at,dedupe_key)
 		VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(dedupe_key) DO NOTHING`
 	factLoadQuery = `SELECT d.id,d.status,d.kind,d.local_date,w.tg_chat_id,COALESCE(d.thread_id,0),w.timezone,w.enabled,
-		w.facts_enabled,f.text_ru,f.source_url FROM timer_job j
+		w.facts_enabled,f.text_ru,f.source_url,f.publishable FROM timer_job j
 		JOIN fact_delivery d ON d.id=j.resource_id AND d.workspace_id=j.workspace_id
 		JOIN fact f ON f.id=d.fact_id JOIN workspace w ON w.id=d.workspace_id
 		WHERE j.id=$1 AND j.workspace_id=$2 AND j.resource_id=$3 AND j.generation=$4
 		AND j.status='LEASED' AND j.lease_until=$5`
 	factFinishDeliveryQuery = `UPDATE fact_delivery SET status=$2,sent_at=CASE WHEN $2='SENT' THEN $3 ELSE sent_at END,
 		telegram_message_id=NULLIF($4,0) WHERE id=$1 AND status='PENDING'`
-	factDueLockQuery = `SELECT id FROM workspace WHERE id=$1 AND enabled=true FOR UPDATE`
+	factDueLockQuery      = `SELECT id FROM workspace WHERE id=$1 AND enabled=true FOR UPDATE`
+	factReassignQuery     = `UPDATE fact_delivery SET fact_id=$2 WHERE id=$1 AND status='PENDING'`
+	factDeliveryLockQuery = `SELECT f.publishable,d.local_date FROM fact_delivery d JOIN fact f ON f.id=d.fact_id WHERE d.id=$1 AND d.status='PENDING' FOR UPDATE OF d`
 )
 
 type FactStore struct{ pool *pgxpool.Pool }
@@ -88,6 +93,10 @@ func (t *factTx) UpdateSetting(ctx context.Context, workspaceID string, enabled 
 }
 
 func (t *factTx) ReserveManual(ctx context.Context, setting facts.Setting, botID, updateID, threadID int64, localDate, now time.Time) error {
+	var lockedID string
+	if err := t.tx.QueryRow(ctx, factDueLockQuery, setting.WorkspaceID).Scan(&lockedID); err != nil {
+		return err
+	}
 	factID, err := chooseFact(ctx, t.tx, setting.WorkspaceID, localDate)
 	if err != nil {
 		return err
@@ -146,11 +155,11 @@ func (s *FactStore) ReserveDaily(ctx context.Context, workspaceID string, localD
 	if existing {
 		return false, tx.Commit(ctx)
 	}
-	var count int
-	if err := tx.QueryRow(ctx, factCountQuery).Scan(&count); err != nil {
+	var teaCount, cultureCount int
+	if err := tx.QueryRow(ctx, factCountQuery).Scan(&teaCount, &cultureCount); err != nil {
 		return false, err
 	}
-	if count < 30 {
+	if teaCount < 21 || cultureCount < 9 {
 		return false, facts.ErrNoFact
 	}
 	factID, err := chooseFact(ctx, tx, workspaceID, localDate)
@@ -169,8 +178,19 @@ func (s *FactStore) ReserveDaily(ctx context.Context, workspaceID string, localD
 }
 
 func chooseFact(ctx context.Context, tx pgx.Tx, workspaceID string, localDate time.Time) (string, error) {
+	var tea, culture int
+	if err := tx.QueryRow(ctx, factTopicCountQuery, workspaceID).Scan(&tea, &culture); err != nil {
+		return "", err
+	}
+	topic := "TEA"
+	if culture*10 < (tea+culture+1)*3 {
+		topic = "CULTURE"
+	}
 	var id string
-	err := tx.QueryRow(ctx, factChoiceQuery, workspaceID, localDate).Scan(&id)
+	err := tx.QueryRow(ctx, factChoiceQuery, workspaceID, localDate, topic).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, factChoiceQuery, workspaceID, localDate, "").Scan(&id)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", facts.ErrNoFact
 	}
@@ -187,6 +207,7 @@ type FactMessage struct {
 	ChatID, ThreadID                            int64
 	LocalDate                                   time.Time
 	WorkspaceEnabled, DailyEnabled              bool
+	Publishable                                 bool
 }
 
 func (s *FactStore) LoadJob(ctx context.Context, job TimerJob) (FactMessage, error) {
@@ -194,8 +215,43 @@ func (s *FactStore) LoadJob(ctx context.Context, job TimerJob) (FactMessage, err
 	err := s.pool.QueryRow(ctx, factLoadQuery, job.ID, job.WorkspaceID, job.ResourceID,
 		job.Generation, job.LeaseUntil).Scan(&message.ID, &message.Status, &message.Kind,
 		&message.LocalDate, &message.ChatID, &message.ThreadID, &message.Timezone, &message.WorkspaceEnabled,
-		&message.DailyEnabled, &message.Text, &message.SourceURL)
+		&message.DailyEnabled, &message.Text, &message.SourceURL, &message.Publishable)
 	return message, err
+}
+
+func (s *FactStore) ReassignJob(ctx context.Context, job TimerJob) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var workspaceID string
+	if err := tx.QueryRow(ctx, factDueLockQuery, job.WorkspaceID).Scan(&workspaceID); err != nil {
+		return false, err
+	}
+	var publishable bool
+	var localDate time.Time
+	err = tx.QueryRow(ctx, factDeliveryLockQuery, job.ResourceID).Scan(&publishable, &localDate)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, tx.Commit(ctx)
+	}
+	if err != nil {
+		return false, err
+	}
+	if publishable {
+		return true, tx.Commit(ctx)
+	}
+	id, err := chooseFact(ctx, tx, job.WorkspaceID, localDate)
+	if errors.Is(err, facts.ErrNoFact) {
+		return false, tx.Commit(ctx)
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err = tx.Exec(ctx, factReassignQuery, job.ResourceID, id); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 func (s *FactStore) FinishJob(ctx context.Context, job TimerJob, status string, messageID int64, now time.Time) error {
