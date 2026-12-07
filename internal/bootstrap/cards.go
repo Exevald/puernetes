@@ -12,6 +12,7 @@ import (
 
 	"github.com/Exevald/puernetes/internal/adapters/postgres"
 	"github.com/Exevald/puernetes/internal/adapters/telegram"
+	pollDomain "github.com/Exevald/puernetes/internal/poll/domain"
 	"github.com/Exevald/puernetes/internal/sessions/domain"
 	"github.com/jackc/pgx/v5"
 )
@@ -84,6 +85,21 @@ func deliverCard(ctx context.Context, store *postgres.CardStore, client *telegra
 	if !strings.HasPrefix(event.Type, "Tea") && !strings.HasPrefix(event.Type, "Session") && event.Type != "ParticipationChanged" && event.Type != "AttendanceConfirmed" {
 		return nil
 	}
+	if strings.HasPrefix(event.Type, "TeaPoll") {
+		poll, err := store.PollCard(ctx, event)
+		if err != nil {
+			return err
+		}
+		if poll.AppliedVersion >= poll.Version && poll.MessageID != 0 {
+			return nil
+		}
+		text, markup := renderPoll(poll)
+		messageID, err := publishCard(ctx, client, poll.ChatID, poll.ThreadID, poll.MessageID, text, markup)
+		if err != nil {
+			return err
+		}
+		return store.SavePollRef(ctx, event, messageID, poll.Version)
+	}
 	if strings.HasPrefix(event.Type, "TeaRequest") {
 		card, err := store.RequestCard(ctx, event)
 		if err != nil {
@@ -115,6 +131,42 @@ func deliverCard(ctx context.Context, store *postgres.CardStore, client *telegra
 		return err
 	}
 	return store.QueueSubscribers(ctx, event, card.Session)
+}
+
+func renderPoll(poll pollDomain.Poll) (text string, buttons *telegram.Markup) {
+	lines := []string{"🍵 Что заварим?"}
+	markup := &telegram.Markup{}
+	for _, option := range poll.Options {
+		lines = append(lines, fmt.Sprintf("%d. %s — %d", option.Position, option.Title, option.Votes))
+		if poll.Status == pollDomain.OpenStatus {
+			markup.InlineKeyboard = append(markup.InlineKeyboard, []telegram.Button{{
+				Text: option.Title, Data: fmt.Sprintf("p:v:%s:%d", poll.ID, option.Position),
+			}})
+		}
+	}
+	if poll.Status == pollDomain.OpenStatus {
+		lines = append(lines, "Голос можно изменить до закрытия.")
+		return strings.Join(lines, "\n"), markup
+	}
+	if poll.Winner != 0 {
+		lines = append(lines, fmt.Sprintf("Предложение: %s. Чаепитие не создано.", poll.Options[poll.Winner-1].Title))
+		return strings.Join(lines, "\n"), nil
+	}
+	ties := poll.Tied()
+	if len(ties) == 0 {
+		lines = append(lines, "Голосов не было. Победителя нет.")
+		return strings.Join(lines, "\n"), nil
+	}
+	lines = append(lines, "Ничья. Создатель или администратор может выбрать вариант.")
+	for _, position := range ties {
+		markup.InlineKeyboard = append(markup.InlineKeyboard, []telegram.Button{{
+			Text: "Выбрать " + poll.Options[position-1].Title, Data: fmt.Sprintf("p:c:%s:%d", poll.ID, position),
+		}})
+	}
+	markup.InlineKeyboard = append(markup.InlineKeyboard, []telegram.Button{{
+		Text: "Рулетка между лидерами", Data: fmt.Sprintf("p:r:%s:0", poll.ID),
+	}})
+	return strings.Join(lines, "\n"), markup
 }
 
 func publishCard(ctx context.Context, client *telegram.Client, chatID, threadID, messageID int64, text string, markup *telegram.Markup) (int64, error) {

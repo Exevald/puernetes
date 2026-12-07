@@ -35,8 +35,30 @@ services:
       ALLOWED_CHAT_IDS: ${ALLOWED_CHAT_IDS:-}
       BOOTSTRAP_ADMINS: ${BOOTSTRAP_ADMINS:-}
       TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+      MINI_APP_ENABLED: ${MINI_APP_ENABLED:-false}
+      MINI_APP_URL: ${MINI_APP_URL:-}
+      MINI_APP_SESSION_SECRET: ${MINI_APP_SESSION_SECRET:-}
+      MINI_APP_STATIC_DIR: /web
     ports:
       - "127.0.0.1:8080:8080"
 
+  caddy:
+    profiles: ["miniapp"]
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      MINI_APP_HOST: ${MINI_APP_HOST:-72-56-109-87.sslip.io}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
 volumes:
   postgres_data:
+  caddy_data:
+  caddy_config:

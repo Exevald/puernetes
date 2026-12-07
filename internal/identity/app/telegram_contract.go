@@ -16,15 +16,21 @@ type Chat struct {
 	Title string `json:"title"`
 }
 
+type PhotoSize struct {
+	FileID string `json:"file_id"`
+}
+
 type Message struct {
-	MessageID       int64     `json:"message_id"`
-	Date            int64     `json:"date,omitempty"`
-	MessageThreadID int64     `json:"message_thread_id,omitempty"`
-	From            *User     `json:"from,omitempty"`
-	Chat            Chat      `json:"chat"`
-	Text            string    `json:"text,omitempty"`
-	MigrateToChatID int64     `json:"migrate_to_chat_id,omitempty"`
-	ForwardOrigin   *struct{} `json:"forward_origin,omitempty"`
+	MessageID       int64       `json:"message_id"`
+	Date            int64       `json:"date,omitempty"`
+	MessageThreadID int64       `json:"message_thread_id,omitempty"`
+	From            *User       `json:"from,omitempty"`
+	Chat            Chat        `json:"chat"`
+	Text            string      `json:"text,omitempty"`
+	Caption         string      `json:"caption,omitempty"`
+	Photo           []PhotoSize `json:"photo,omitempty"`
+	MigrateToChatID int64       `json:"migrate_to_chat_id,omitempty"`
+	ForwardOrigin   *struct{}   `json:"forward_origin,omitempty"`
 	ReplyToMessage  *struct {
 		MessageID int64 `json:"message_id"`
 	} `json:"reply_to_message,omitempty"`

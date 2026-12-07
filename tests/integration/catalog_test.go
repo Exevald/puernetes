@@ -130,10 +130,10 @@ func assertCatalogCallbacks(t *testing.T, process func(identity.Update) identity
 		updateID, userID, chatID int64
 		value, want              string
 	}{
-		{5, 12, -2001, "a", "Каталог меняет администратор"},
+		{5, 12, -2001, "a", "Каталог меняет администратор или редактор"},
 		{6, 11, -2002, "a", "Нет доступа"},
 		{7, 11, -2001, "a", "Статус обновлён"},
-		{8, 11, -2001, "u", "Кнопка устарела"},
+		{8, 11, -2001, "u", testStaleButton},
 	} {
 		result := process(callback(test.updateID, test.userID, test.chatID, test.value, 1))
 		if result.CallbackText != test.want {

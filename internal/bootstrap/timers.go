@@ -26,6 +26,8 @@ func Timers(ctx context.Context, store *postgres.CardStore, log *slog.Logger, no
 		switch {
 		case job.Kind == "request_expiry":
 			err = store.ExpireRequest(ctx, job, now().UTC())
+		case job.Kind == "poll_close":
+			err = store.ClosePoll(ctx, job, now().UTC())
 		case len(clients) > 0 && clients[0] != nil:
 			err = deliverReminder(ctx, store, clients[0], job, now().UTC())
 		default:
@@ -45,7 +47,7 @@ func Timers(ctx context.Context, store *postgres.CardStore, log *slog.Logger, no
 
 func knownTimerKind(kind string) bool {
 	switch kind {
-	case "request_expiry", "water", "brew", "pour", "planned_start", "ready_group":
+	case "request_expiry", "poll_close", "water", "brew", "pour", "planned_start", "ready_group":
 		return true
 	default:
 		return false

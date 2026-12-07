@@ -18,7 +18,7 @@ const (
 	cardUnlockQuery           = `SELECT pg_advisory_unlock($1)`
 	claimCardEventQuery       = `WITH due AS (
 		SELECT id FROM outbox_event WHERE (status='PENDING' OR (status='LEASED' AND lease_until<now()))
-		AND (type LIKE 'TeaSession%' OR type LIKE 'TeaRequest%' OR type LIKE 'Session%'
+		AND (type LIKE 'TeaSession%' OR type LIKE 'TeaRequest%' OR type LIKE 'TeaPoll%' OR type LIKE 'Session%'
 			OR type IN ('ParticipationChanged','AttendanceConfirmed','TeaSelected'))
 		AND next_attempt_at<=now() ORDER BY occurred_at,id FOR UPDATE SKIP LOCKED LIMIT 1
 	) UPDATE outbox_event e SET status='LEASED',lease_until=now()+interval '30 seconds',attempts=attempts+1

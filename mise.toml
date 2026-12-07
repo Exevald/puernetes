@@ -1,6 +1,7 @@
 [tools]
 go = "1.27.4"
 golangci-lint = "2.14.0"
+node = "24.15.0"
 
 [env]
 _.file = ".env"
@@ -43,7 +44,10 @@ golangci-lint run --build-tags=integration ./...
 run = "go build -o ./bin/puerbot ./cmd/puerbot"
 
 [tasks.check]
-depends = ["lint", "test", "test-integration", "test-deploy", "build", "race"]
+depends = ["lint", "test", "test-integration", "test-deploy", "build", "race", "web-check"]
+
+[tasks.web-check]
+run = "npm ci --prefix web && npm run check --prefix web"
 
 [tasks.race]
 run = "go test -race ./..."

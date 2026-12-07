@@ -45,7 +45,7 @@ func (s *Service) recipeMessage(ctx context.Context, tx Tx, updateID int64, msg 
 	}
 	created, err := s.createRecipe(ctx, tx, actor, recipe, private, strconv.FormatInt(updateID, 10))
 	if errors.Is(err, ErrForbidden) {
-		return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, "Общий рецепт добавляет администратор.", nil)
+		return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, "Общий рецепт добавляет администратор или редактор.", nil)
 	}
 	if errors.Is(err, ErrNotFound) {
 		return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, "Чай не найден.", nil)
@@ -116,7 +116,7 @@ func shortRecipeText(value string, limit int) string {
 
 func (s *Service) createRecipe(ctx context.Context, tx Tx, actor Actor, recipe domain.Recipe,
 	private bool, correlation string) (domain.Recipe, error) {
-	if recipe.Scope == domain.SharedRecipe && actor.Role != adminRole || recipe.Scope == domain.PersonalRecipe && !private {
+	if recipe.Scope == domain.SharedRecipe && !canEditCatalog(actor.Role) || recipe.Scope == domain.PersonalRecipe && !private {
 		return domain.Recipe{}, ErrForbidden
 	}
 	recipe.WorkspaceID, recipe.CreatedBy = actor.WorkspaceID, actor.UserID

@@ -61,6 +61,6 @@ jobs:
           ssh "$DEPLOY_USER@$DEPLOY_HOST" 'mkdir -p /opt/puernetes/scripts'
           ssh "$DEPLOY_USER@$DEPLOY_HOST" 'if [ -f /opt/puernetes/compose.yaml ]; then cp /opt/puernetes/compose.yaml /opt/puernetes/compose.previous.yaml; fi'
           printf '%s' "$GITHUB_TOKEN" | ssh "$DEPLOY_USER@$DEPLOY_HOST" "docker login ghcr.io -u $GITHUB_ACTOR --password-stdin"
-          scp compose.yaml mise.toml "$DEPLOY_USER@$DEPLOY_HOST:/opt/puernetes/"
+          scp compose.yaml Caddyfile mise.toml "$DEPLOY_USER@$DEPLOY_HOST:/opt/puernetes/"
           scp scripts/deploy-vm.sh "$DEPLOY_USER@$DEPLOY_HOST:/opt/puernetes/scripts/"
           ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /opt/puernetes && PUERBOT_IMAGE=$PUERBOT_IMAGE mise run deploy-vm"

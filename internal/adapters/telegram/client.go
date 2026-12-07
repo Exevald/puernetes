@@ -225,3 +225,33 @@ func (c *Client) SetCommands(ctx context.Context) error {
 		{"scheduleadd", "Создать регулярное чаепитие"}, {"schedulerules", "Регулярные чаепития"},
 		{"scheduleoff", "Отключить регулярное правило"}}}, nil)
 }
+
+// SetMiniAppMenu configures the private-chat menu; the web URL opens in Telegram's WebView.
+func (c *Client) SetMiniAppMenu(ctx context.Context, url string) error {
+	if url == "" {
+		return c.call(ctx, "setChatMenuButton", struct {
+			MenuButton struct {
+				Type string `json:"type"`
+			} `json:"menu_button"`
+		}{MenuButton: struct {
+			Type string `json:"type"`
+		}{Type: "default"}}, nil)
+	}
+	return c.call(ctx, "setChatMenuButton", struct {
+		MenuButton struct {
+			Type   string `json:"type"`
+			Text   string `json:"text"`
+			WebApp struct {
+				URL string `json:"url"`
+			} `json:"web_app"`
+		} `json:"menu_button"`
+	}{MenuButton: struct {
+		Type   string `json:"type"`
+		Text   string `json:"text"`
+		WebApp struct {
+			URL string `json:"url"`
+		} `json:"web_app"`
+	}{Type: "web_app", Text: "Чаепития", WebApp: struct {
+		URL string `json:"url"`
+	}{URL: url}}}, nil)
+}

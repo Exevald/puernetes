@@ -68,7 +68,7 @@ func verifyScheduleOffCallback(ctx context.Context, t *testing.T, pool *pgxpool.
 	if got := processScheduleUpdate(ctx, t, service, offCallback(57, 33, -2001, ruleID)); !strings.HasPrefix(got.CallbackText, "Правило отключено") {
 		t.Fatalf("owner callback: %+v", got)
 	}
-	if got := processScheduleUpdate(ctx, t, service, offCallback(58, 33, -2001, ruleID)); got.CallbackText != "Кнопка устарела" {
+	if got := processScheduleUpdate(ctx, t, service, offCallback(58, 33, -2001, ruleID)); got.CallbackText != testStaleButton {
 		t.Fatalf("repeat callback: %+v", got)
 	}
 	assertRuleEnabled(ctx, t, pool, ruleID, false)

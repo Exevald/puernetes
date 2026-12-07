@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -14,15 +15,19 @@ import (
 )
 
 type Config struct {
-	DatabaseURL     string
-	HTTPAddr        string
-	DefaultTimezone string
-	LogLevel        slog.Level
-	TelegramMode    string
-	TelegramToken   string
-	WebhookSecret   string
-	AllowedChats    map[int64]int64 // chat ID -> bootstrap administrator Telegram user ID
-	RequestTTL      time.Duration
+	DatabaseURL      string
+	HTTPAddr         string
+	DefaultTimezone  string
+	LogLevel         slog.Level
+	TelegramMode     string
+	TelegramToken    string
+	WebhookSecret    string
+	MiniAppEnabled   bool
+	MiniAppURL       string
+	MiniAppSecret    string
+	MiniAppStaticDir string
+	AllowedChats     map[int64]int64 // chat ID -> bootstrap administrator Telegram user ID
+	RequestTTL       time.Duration
 }
 
 func Load() (Config, error) {
@@ -37,14 +42,20 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 		return fallback
 	}
 	cfg := Config{
-		DatabaseURL:     get("DATABASE_URL", ""),
-		HTTPAddr:        get("HTTP_ADDR", ":8080"),
-		DefaultTimezone: get("DEFAULT_TIMEZONE", "Europe/Moscow"),
-		TelegramMode:    strings.ToLower(get("TELEGRAM_MODE", "off")),
-		TelegramToken:   get("TELEGRAM_BOT_TOKEN", ""),
-		WebhookSecret:   get("TELEGRAM_WEBHOOK_SECRET", ""),
-		AllowedChats:    make(map[int64]int64),
-		RequestTTL:      time.Hour,
+		DatabaseURL:      get("DATABASE_URL", ""),
+		HTTPAddr:         get("HTTP_ADDR", ":8080"),
+		DefaultTimezone:  get("DEFAULT_TIMEZONE", "Europe/Moscow"),
+		TelegramMode:     strings.ToLower(get("TELEGRAM_MODE", "off")),
+		TelegramToken:    get("TELEGRAM_BOT_TOKEN", ""),
+		WebhookSecret:    get("TELEGRAM_WEBHOOK_SECRET", ""),
+		MiniAppURL:       get("MINI_APP_URL", ""),
+		MiniAppSecret:    get("MINI_APP_SESSION_SECRET", ""),
+		MiniAppStaticDir: get("MINI_APP_STATIC_DIR", "web/dist"),
+		AllowedChats:     make(map[int64]int64),
+		RequestTTL:       time.Hour,
+	}
+	if err := configureMiniApp(&cfg, get); err != nil {
+		return Config{}, err
 	}
 	requestTTL, err := parseRequestTTL(get("TEA_REQUEST_TTL", "60m"))
 	if err != nil {
@@ -68,17 +79,8 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 	if _, err := time.LoadLocation(cfg.DefaultTimezone); err != nil {
 		return Config{}, errors.New("DEFAULT_TIMEZONE is invalid")
 	}
-	switch strings.ToLower(get("LOG_LEVEL", "info")) {
-	case "debug":
-		cfg.LogLevel = slog.LevelDebug
-	case "info":
-		cfg.LogLevel = slog.LevelInfo
-	case "warn":
-		cfg.LogLevel = slog.LevelWarn
-	case "error":
-		cfg.LogLevel = slog.LevelError
-	default:
-		return Config{}, fmt.Errorf("LOG_LEVEL must be debug, info, warn, or error")
+	if cfg.LogLevel, err = parseLogLevel(get("LOG_LEVEL", "info")); err != nil {
+		return Config{}, err
 	}
 	switch cfg.TelegramMode {
 	case "off":
@@ -122,6 +124,43 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, errors.New("BOOTSTRAP_ADMINS contains a chat outside ALLOWED_CHAT_IDS")
 	}
 	return cfg, nil
+}
+
+func parseLogLevel(value string) (slog.Level, error) {
+	switch strings.ToLower(value) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("LOG_LEVEL must be debug, info, warn, or error")
+	}
+}
+
+func configureMiniApp(cfg *Config, get func(string, string) string) error {
+	switch get("MINI_APP_ENABLED", "false") {
+	case "true":
+		cfg.MiniAppEnabled = true
+	case "false":
+		return nil
+	default:
+		return errors.New("MINI_APP_ENABLED must be true or false")
+	}
+	parsed, err := url.Parse(cfg.MiniAppURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+		return errors.New("MINI_APP_URL must be an HTTPS origin")
+	}
+	if len(cfg.MiniAppSecret) < 32 {
+		return errors.New("MINI_APP_SESSION_SECRET must contain at least 32 bytes")
+	}
+	if cfg.TelegramToken == "" {
+		return errors.New("TELEGRAM_BOT_TOKEN is required when Mini App is enabled")
+	}
+	return nil
 }
 
 func parseRequestTTL(value string) (time.Duration, error) {

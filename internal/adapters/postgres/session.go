@@ -21,7 +21,7 @@ const (
 	sessionObserveMemberQuery = `INSERT INTO membership(workspace_id,user_id,status,observed_at)
 		VALUES($1,$2,'ACTIVE',now()) ON CONFLICT(workspace_id,user_id)
 		DO UPDATE SET status='ACTIVE',observed_at=now() RETURNING role`
-	sessionFields = `id,workspace_id,master_id,chat_id,thread_id,title,tea_type,format,place,status,capacity,
+	sessionFields = `id,workspace_id,master_id,chat_id,thread_id,title,COALESCE(tea_item_id::text,''),tea_type,format,place,status,capacity,
 		planned_at,started_at,brewed_at,ready_at,completed_at,canceled_at,version,COALESCE(card_message_id,0)`
 	findSessionQuery    = `SELECT ` + sessionFields + ` FROM tea_session WHERE workspace_id=$1 AND id=$2`
 	lockSessionQuery    = findSessionQuery + ` FOR UPDATE`
@@ -35,12 +35,12 @@ const (
 		AND status='PLANNED' ORDER BY planned_at,id LIMIT 20`
 	lastCompletedQuery = `SELECT ` + sessionFields + ` FROM tea_session WHERE workspace_id=$1 AND master_id=$2
 		AND status='COMPLETED' ORDER BY completed_at DESC LIMIT 1`
-	createSessionQuery = `INSERT INTO tea_session(workspace_id,master_id,chat_id,thread_id,title,tea_type,format,place,
+	createSessionQuery = `INSERT INTO tea_session(workspace_id,master_id,chat_id,thread_id,title,tea_item_id,tea_type,format,place,
 		status,capacity,planned_at,started_at,ready_at,version)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`
-	saveSessionQuery = `UPDATE tea_session SET title=$3,tea_type=$4,format=$5,place=$6,status=$7,capacity=$8,
-		planned_at=$9,started_at=$10,brewed_at=$11,ready_at=$12,completed_at=$13,canceled_at=$14,
-		version=$15,updated_at=now() WHERE workspace_id=$1 AND id=$2 AND version=$15-1`
+		VALUES($1,$2,$3,$4,$5,NULLIF($6,'')::uuid,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`
+	saveSessionQuery = `UPDATE tea_session SET title=$3,tea_item_id=NULLIF($4,'')::uuid,tea_type=$5,format=$6,place=$7,status=$8,capacity=$9,
+		planned_at=$10,started_at=$11,brewed_at=$12,ready_at=$13,completed_at=$14,canceled_at=$15,
+		version=$16,updated_at=now() WHERE workspace_id=$1 AND id=$2 AND version=$16-1`
 	participationQuery = `SELECT COALESCE(rsvp,''),attended_at IS NOT NULL FROM participation WHERE session_id=$1 AND user_id=$2`
 	countsQuery        = `SELECT count(*) FILTER(WHERE rsvp='GOING'),count(*) FILTER(WHERE rsvp='LATER'),
 		count(*) FILTER(WHERE rsvp='SAVE_CUP'),count(*) FILTER(WHERE rsvp IN ('GOING','LATER'))
@@ -81,7 +81,10 @@ const (
 	setReadyGroupQuery = `UPDATE workspace SET ready_group_notification=$2,notification_version=notification_version+1 WHERE id=$1 RETURNING notification_version`
 	setQuietHoursQuery = `UPDATE workspace SET quiet_enabled=$2,quiet_start_minute=$3,quiet_end_minute=$4,
 		notification_version=notification_version+1 WHERE id=$1 RETURNING notification_version`
-	setWaterPresetQuery = `UPDATE workspace SET water_preset_seconds=$2,notification_version=notification_version+1 WHERE id=$1 RETURNING notification_version`
+	setWaterPresetQuery      = `UPDATE workspace SET water_preset_seconds=$2,notification_version=notification_version+1 WHERE id=$1 RETURNING notification_version`
+	availableCatalogTeaQuery = `SELECT id,name,category FROM tea_item WHERE workspace_id=$1 AND id=$2 AND status='AVAILABLE'`
+	recipeInfusionsQuery     = `SELECT tea_item_id,infusion_seconds FROM tea_recipe
+		WHERE workspace_id=$1 AND id=$2 AND (scope='SHARED' OR owner_id=$3)`
 )
 
 type SessionStore struct{ pool *pgxpool.Pool }
@@ -141,7 +144,7 @@ func (t *sessionTx) Actor(ctx context.Context, chatID, tgUserID int64, name stri
 
 func scanSession(row pgx.Row) (domain.Session, error) {
 	var s domain.Session
-	err := row.Scan(&s.ID, &s.Workspace, &s.Master, &s.ChatID, &s.ThreadID, &s.Title, &s.TeaType, &s.Format, &s.Place,
+	err := row.Scan(&s.ID, &s.Workspace, &s.Master, &s.ChatID, &s.ThreadID, &s.Title, &s.TeaItemID, &s.TeaType, &s.Format, &s.Place,
 		&s.Status, &s.Capacity, &s.PlannedAt, &s.StartedAt, &s.BrewedAt, &s.ReadyAt, &s.CompletedAt, &s.CanceledAt, &s.Version, &s.CardMessageID)
 	return s, err
 }
@@ -156,6 +159,25 @@ func (t *sessionTx) FindSession(ctx context.Context, workspaceID, id string, loc
 		return s, sessionapp.ErrNotFound
 	}
 	return s, err
+}
+
+func (t *sessionTx) AvailableCatalogTea(ctx context.Context, workspaceID, teaID string) (sessionapp.CatalogTea, error) {
+	var tea sessionapp.CatalogTea
+	err := t.tx.QueryRow(ctx, availableCatalogTeaQuery, workspaceID, teaID).Scan(&tea.ID, &tea.Name, &tea.Category)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return tea, sessionapp.ErrNotFound
+	}
+	return tea, err
+}
+
+func (t *sessionTx) RecipeInfusions(ctx context.Context, workspaceID, recipeID, actorID string) (teaIDResult string, secondsResult []int, queryErr error) {
+	var teaID string
+	var infusions []int
+	err := t.tx.QueryRow(ctx, recipeInfusionsQuery, workspaceID, recipeID, actorID).Scan(&teaID, &infusions)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, sessionapp.ErrNotFound
+	}
+	return teaID, infusions, err
 }
 
 func (t *sessionTx) sessionList(ctx context.Context, query string, args ...any) ([]domain.Session, error) {
@@ -205,7 +227,7 @@ func (t *sessionTx) CreateSession(ctx context.Context, s *domain.Session) error 
 		return err
 	}
 	defer func() { _ = unit.Rollback(ctx) }()
-	err = unit.QueryRow(ctx, createSessionQuery, s.Workspace, s.Master, s.ChatID, s.ThreadID, s.Title, s.TeaType, s.Format, s.Place,
+	err = unit.QueryRow(ctx, createSessionQuery, s.Workspace, s.Master, s.ChatID, s.ThreadID, s.Title, s.TeaItemID, s.TeaType, s.Format, s.Place,
 		s.Status, s.Capacity, s.PlannedAt, s.StartedAt, s.ReadyAt, s.Version).Scan(&s.ID)
 	if err != nil {
 		return conflict(err)
@@ -214,7 +236,7 @@ func (t *sessionTx) CreateSession(ctx context.Context, s *domain.Session) error 
 }
 
 func (t *sessionTx) SaveSession(ctx context.Context, s *domain.Session) error {
-	tag, err := t.tx.Exec(ctx, saveSessionQuery, s.Workspace, s.ID, s.Title, s.TeaType, s.Format, s.Place, s.Status, s.Capacity,
+	tag, err := t.tx.Exec(ctx, saveSessionQuery, s.Workspace, s.ID, s.Title, s.TeaItemID, s.TeaType, s.Format, s.Place, s.Status, s.Capacity,
 		s.PlannedAt, s.StartedAt, s.BrewedAt, s.ReadyAt, s.CompletedAt, s.CanceledAt, s.Version)
 	if err != nil {
 		return conflict(err)

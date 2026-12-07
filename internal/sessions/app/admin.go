@@ -73,7 +73,7 @@ func (s *Service) workspaceAdminCommand(ctx context.Context, tx Tx, updateID int
 
 func (s *Service) roleCommand(ctx context.Context, tx Tx, updateID int64, actor Actor, msg identity.Message, arg string) error {
 	parts := strings.Fields(arg)
-	if len(parts) != 2 || (parts[1] != "ADMIN" && parts[1] != "MEMBER") {
+	if len(parts) != 2 || (parts[1] != "ADMIN" && parts[1] != "MEMBER" && parts[1] != "CATALOG_EDITOR") {
 		return s.adminUsage(ctx, tx, updateID, msg)
 	}
 	userID, err := strconv.ParseInt(parts[0], 10, 64)
@@ -104,5 +104,5 @@ func (s *Service) finishAdminChange(ctx context.Context, tx Tx, updateID int64, 
 
 func (s *Service) adminUsage(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {
 	return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID,
-		"Формат: /timezone Europe/Moscow; /groupplace Кухня (или off); /dmflag on|off; /retention 30..365; /role user_id ADMIN|MEMBER; /nlp off|shadow")
+		"Формат: /timezone Europe/Moscow; /groupplace Кухня (или off); /dmflag on|off; /retention 30..365; /role user_id ADMIN|MEMBER|CATALOG_EDITOR; /nlp off|shadow")
 }

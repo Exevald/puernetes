@@ -10,7 +10,8 @@ const markAuditOnlyEventsQuery = `WITH due AS (
 	SELECT id FROM outbox_event WHERE status='PENDING' AND type IN
 		('TeaItemCreated','TeaItemUpdated','TeaAvailabilityChanged',
 		 'ScheduleRuleCreated','ScheduleOccurrenceMaterialized',
-		 'ScheduleRuleDisabled','ScheduleOccurrenceCanceled','TeaRecipeCreated')
+		 'ScheduleRuleDisabled','ScheduleOccurrenceCanceled','TeaRecipeCreated',
+		 'TeaProposalCreated','TeaProposalVoteChanged')
 	ORDER BY occurred_at,id FOR UPDATE SKIP LOCKED LIMIT 100
 ) UPDATE outbox_event e SET status='SENT' FROM due WHERE e.id=due.id`
 

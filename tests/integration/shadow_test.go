@@ -102,7 +102,7 @@ func TestShadowObservationReviewAndRetention(t *testing.T) {
 	process(group(8, 12, 108, "шуууу"))
 	assertShadowCount(ctx, t, pool, 3)
 	if _, err := identityService.Process(ctx, identity.Update{UpdateID: 9, Message: &identity.Message{
-		Chat: identity.Chat{ID: 11, Type: privateType}, From: &identity.User{ID: 11, FirstName: "Admin"}, Text: "/start"}}); err != nil {
+		Chat: identity.Chat{ID: 11, Type: privateType}, From: &identity.User{ID: 11, FirstName: testAdminName}, Text: "/start"}}); err != nil {
 		t.Fatal(err)
 	}
 	adminReview := identity.Update{UpdateID: 10, Message: &identity.Message{Chat: identity.Chat{ID: 11, Type: privateType},

@@ -40,4 +40,18 @@ until curl -fsS --max-time 2 http://127.0.0.1:8080/readyz >/dev/null; do
   sleep 2
 done
 
+if [ "${MINI_APP_ENABLED:-false}" = true ]; then
+  docker compose --profile production --profile miniapp up -d caddy
+  attempt=0
+  until curl -fsS --max-time 5 "${MINI_APP_URL:?set MINI_APP_URL}/readyz" >/dev/null; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge 30 ]; then
+      echo 'Mini App HTTPS readiness failed' >&2
+      exit 1
+    fi
+    sleep 2
+  done
+  docker compose --profile production run --rm --no-deps app menu enable
+fi
+
 printf '%s\n' "$PUERBOT_IMAGE" > .deployed_image

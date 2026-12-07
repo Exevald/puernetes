@@ -1,0 +1,6 @@
+{$MINI_APP_HOST} {
+	encode zstd gzip
+	@internal path /metrics
+	respond @internal 404
+	reverse_proxy app:8080
+}

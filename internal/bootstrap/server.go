@@ -20,6 +20,9 @@ func Handler(db Pinger, webhook ...http.Handler) http.Handler {
 	if len(webhook) > 1 && webhook[1] != nil {
 		mux.Handle("GET /metrics", webhook[1])
 	}
+	if len(webhook) > 2 && webhook[2] != nil {
+		mux.Handle("/", webhook[2])
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))

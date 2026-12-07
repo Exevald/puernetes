@@ -97,12 +97,12 @@ func TestRandomAvailableTeaScopeAndFilters(t *testing.T) {
 func createRandomTea(ctx context.Context, t *testing.T, service *catalogapp.Service, chatID, userID int64,
 	name, category string, status domain.Status) domain.Item {
 	t.Helper()
-	item, err := service.CreateItem(ctx, chatID, userID, "Admin", domain.Details{Name: name, Category: category})
+	item, err := service.CreateItem(ctx, chatID, userID, testAdminName, domain.Details{Name: name, Category: category})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if status != domain.Unavailable {
-		item, err = service.ChangeAvailability(ctx, chatID, userID, "Admin", item.ID, item.Version, status, "fixture")
+		item, err = service.ChangeAvailability(ctx, chatID, userID, testAdminName, item.ID, item.Version, status, "fixture")
 		if err != nil {
 			t.Fatal(err)
 		}

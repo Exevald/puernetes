@@ -69,7 +69,7 @@ func TestRecipesRespectScopeAndPrivacy(t *testing.T) {
 		}
 	}
 	process(group(22, 22, -2002, "/stock"))
-	item, err := service.CreateItem(ctx, -2001, 11, "Admin", domain.Details{Name: "Шу", Category: "шу"})
+	item, err := service.CreateItem(ctx, -2001, 11, testAdminName, domain.Details{Name: "Шу", Category: "шу"})
 	if err != nil {
 		t.Fatal(err)
 	}

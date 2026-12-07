@@ -44,3 +44,6 @@ test "$(cat compose.yaml)" = previous
 printf 'new\n' > compose.yaml
 PUERBOT_IMAGE="$image" sh "$script"
 test "$(cat .deployed_image)" = "$image"
+MINI_APP_ENABLED=true MINI_APP_URL=https://72-56-109-87.sslip.io PUERBOT_IMAGE="$image" sh "$script"
+grep -q 'compose --profile production --profile miniapp up -d caddy' "$FAKE_DOCKER_LOG"
+grep -q 'compose --profile production run --rm --no-deps app menu enable' "$FAKE_DOCKER_LOG"

@@ -24,8 +24,8 @@ func importText(text string) string {
 }
 
 func (s *Service) importPreview(ctx context.Context, tx Tx, updateID int64, msg identity.Message, actor Actor) error {
-	if actor.Role != adminRole {
-		return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, "Импортирует администратор.", nil)
+	if !canEditCatalog(actor.Role) {
+		return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, "Импортирует администратор или редактор.", nil)
 	}
 	items, issues := ParseImport(importText(msg.Text))
 	names := make([]string, 0, len(items))
@@ -103,8 +103,8 @@ func (s *Service) confirmImport(ctx context.Context, tx Tx, updateID int64, cb i
 	if err != nil {
 		return "", err
 	}
-	if actor.Role != adminRole {
-		return "Импортирует администратор", nil
+	if !canEditCatalog(actor.Role) {
+		return "Импортирует администратор или редактор", nil
 	}
 	draft, err := tx.FindImportDraft(ctx, actor.WorkspaceID, id)
 	if errors.Is(err, ErrNotFound) {

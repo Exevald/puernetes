@@ -55,6 +55,10 @@ type ScheduleRulePreview struct {
 	WeekdaysMask        int
 }
 
+type CatalogTea struct {
+	ID, Name, Category string
+}
+
 type IntentObservation struct {
 	ID, WorkspaceID, Candidate, ReasonCode string
 	ChatID, ThreadID, MessageID            int64
@@ -77,6 +81,8 @@ type Tx interface {
 	RecordUpdate(context.Context, int64, int64) (bool, error)
 	Actor(context.Context, int64, int64, string, bool) (Actor, error)
 	FindSession(context.Context, string, string, bool) (domain.Session, error)
+	AvailableCatalogTea(context.Context, string, string) (CatalogTea, error)
+	RecipeInfusions(context.Context, string, string, string) (string, []int, error)
 	ActiveByMaster(context.Context, string, string) ([]domain.Session, error)
 	ActiveForAdmin(context.Context, string) ([]domain.Session, error)
 	CurrentSessions(context.Context, string) ([]domain.Session, error)

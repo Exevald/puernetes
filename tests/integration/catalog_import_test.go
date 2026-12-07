@@ -71,7 +71,7 @@ func TestCatalogOrderPreviewAndIdempotentConfirmation(t *testing.T) {
 	process(message(6, 11, -2001, "/teaimport\n1. «Шу» — 2 шт × 100 ₽\n2) Габа | 1 | 349,50 ₽\n3) Габа | 2 | 350 ₽"))
 	draftID := importDraftID(ctx, t, pool, 6)
 	assertImportPreview(ctx, t, pool, 6, true, "возможный дубль")
-	if result := process(importCallback(7, 12, -2001, draftID)); result.CallbackText != "Импортирует администратор" {
+	if result := process(importCallback(7, 12, -2001, draftID)); result.CallbackText != "Импортирует администратор или редактор" {
 		t.Fatalf("member confirmed: %+v", result)
 	}
 	if result := process(importCallback(8, 22, -2002, draftID)); result.CallbackText != "Предпросмотр недоступен" {

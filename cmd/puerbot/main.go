@@ -12,12 +12,15 @@ import (
 	"time"
 
 	"github.com/Exevald/puernetes"
+	"github.com/Exevald/puernetes/internal/adapters/httpapi"
 	"github.com/Exevald/puernetes/internal/adapters/postgres"
 	"github.com/Exevald/puernetes/internal/adapters/telegram"
 	"github.com/Exevald/puernetes/internal/bootstrap"
 	catalogapp "github.com/Exevald/puernetes/internal/catalog/app"
 	"github.com/Exevald/puernetes/internal/config"
 	identity "github.com/Exevald/puernetes/internal/identity/app"
+	miniapp "github.com/Exevald/puernetes/internal/miniapp/app"
+	pollapp "github.com/Exevald/puernetes/internal/poll/app"
 	scheduleapp "github.com/Exevald/puernetes/internal/schedule/app"
 	sessionapp "github.com/Exevald/puernetes/internal/sessions/app"
 	"github.com/google/uuid"
@@ -35,8 +38,11 @@ func run(args []string) error {
 	if len(args) == 2 && args[0] == "requeue-job" {
 		return requeueJob(args[1])
 	}
+	if len(args) == 2 && args[0] == "menu" {
+		return configureMenu(args[1])
+	}
 	if len(args) != 1 || (args[0] != "serve" && args[0] != "migrate") {
-		return fmt.Errorf("usage: puerbot serve|migrate|requeue-job <uuid>")
+		return fmt.Errorf("usage: puerbot serve|migrate|requeue-job <uuid>|menu enable|disable")
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -61,7 +67,17 @@ func run(args []string) error {
 		bootstrap.Retention(ctx, postgres.NewRetentionStore(pool), log, time.Now)
 	}()
 	var webhook http.Handler
+	var miniHandler http.Handler
 	metrics := &bootstrap.Metrics{}
+	if cfg.MiniAppEnabled {
+		server := httpapi.New(cfg.TelegramToken, cfg.MiniAppSecret, cfg.MiniAppURL,
+			miniapp.New(postgres.NewMiniAppStore(pool)),
+			catalogapp.New(postgres.NewCatalogStore(pool), 0, time.Now),
+			sessionapp.New(postgres.NewSessionStore(pool), 0, time.Now),
+			pollapp.New(postgres.NewPollStore(pool), 0, time.Now), time.Now)
+		server.SetStaticDir(cfg.MiniAppStaticDir)
+		miniHandler = server.Handler()
+	}
 	if cfg.TelegramMode != "off" {
 		webhook, err = startTelegram(ctx, cfg, pool, log, metrics, &workers)
 		if err != nil {
@@ -69,7 +85,30 @@ func run(args []string) error {
 		}
 	}
 	log.Info("starting HTTP server", "addr", cfg.HTTPAddr)
-	return bootstrap.Serve(ctx, cfg.HTTPAddr, bootstrap.Handler(pool, webhook, metrics.Handler(pool)), log)
+	return bootstrap.Serve(ctx, cfg.HTTPAddr, bootstrap.Handler(pool, webhook, metrics.Handler(pool), miniHandler), log)
+}
+
+func configureMenu(mode string) error {
+	if mode != "enable" && mode != "disable" {
+		return fmt.Errorf("menu mode must be enable or disable")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.TelegramToken == "" {
+		return fmt.Errorf("telegram bot token is required")
+	}
+	url := ""
+	if mode == "enable" {
+		if !cfg.MiniAppEnabled {
+			return fmt.Errorf("mini app is disabled")
+		}
+		url = cfg.MiniAppURL
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return telegram.NewClient(cfg.TelegramToken, nil, "").SetMiniAppMenu(ctx, url)
 }
 
 func requeueJob(id string) error {
@@ -114,10 +153,12 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	sessions := sessionapp.New(postgres.NewSessionStore(pool), me.ID, time.Now, cfg.RequestTTL)
 	catalog := catalogapp.New(postgres.NewCatalogStore(pool), me.ID, time.Now)
 	schedule := scheduleapp.New(postgres.NewScheduleStore(pool), time.Now, me.ID)
+	polls := pollapp.New(postgres.NewPollStore(pool), me.ID, time.Now)
 	handlers := []bootstrap.UpdateHandler{
 		{Handles: sessionapp.Handles, Process: sessions.Process},
 		{Handles: catalogapp.Handles, Process: catalog.Process},
 		{Handles: scheduleapp.Handles, Process: schedule.Process},
+		{Handles: pollapp.Handles, Process: polls.Process},
 	}
 	service.SetBotUsername(me.Username)
 	if err := service.Bootstrap(ctx); err != nil {

@@ -66,7 +66,7 @@ func Handles(update identity.Update) bool {
 		return true
 	}
 	switch Command(update.Message.Text) {
-	case commandShu, commandTea, "/now", "/schedule", "/stats", "/status", commandTimezone, commandGroupPlace, commandDMFlag, commandRetention, commandRole, commandNLP, "/ready", "/finish", "/cancel", "/repeat", "/request", "/settea", "/time", "/place", "/capacity", "/format", commandTimer, commandTimerPreset, commandNotify, commandQuiet:
+	case commandShu, commandTea, "/now", "/schedule", "/stats", "/status", commandTimezone, commandGroupPlace, commandDMFlag, commandRetention, commandRole, commandNLP, "/ready", "/finish", "/cancel", "/repeat", "/request", "/settea", "/time", "/place", "/capacity", "/format", commandTimer, "/timerrecipe", commandTimerPreset, commandNotify, commandQuiet:
 		return true
 	default:
 		return false
@@ -163,6 +163,14 @@ func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identi
 }
 
 func (s *Service) create(ctx context.Context, tx Tx, updateID int64, actor Actor, chatID, threadID int64, spec CreateSpec) error {
+	_, err := s.createSession(ctx, tx, actor, chatID, threadID, spec, strconv.FormatInt(updateID, 10))
+	if errors.Is(err, ErrConflict) {
+		return s.reply(ctx, tx, updateID, chatID, threadID, "У вас уже есть активное чаепитие здесь. Завершите его или откройте /now.")
+	}
+	return err
+}
+
+func (s *Service) createSession(ctx context.Context, tx Tx, actor Actor, chatID, threadID int64, spec CreateSpec, correlation string) (domain.Session, error) {
 	now := s.now().UTC()
 	session := domain.Session{Workspace: actor.WorkspaceID, Master: actor.UserID, ChatID: chatID, ThreadID: threadID,
 		Title: spec.Title, TeaType: spec.TeaType, Format: defaultFormat, Place: actor.DefaultPlace, Status: spec.Status, Version: 1, PlannedAt: spec.PlannedAt}
@@ -170,15 +178,12 @@ func (s *Service) create(ctx context.Context, tx Tx, updateID int64, actor Actor
 		session.StartedAt = &now
 	}
 	if err := tx.CreateSession(ctx, &session); err != nil {
-		if errors.Is(err, ErrConflict) {
-			return s.reply(ctx, tx, updateID, chatID, threadID, "У вас уже есть активное чаепитие здесь. Завершите его или откройте /now.")
-		}
-		return err
+		return domain.Session{}, err
 	}
 	if err := tx.SyncSessionJobs(ctx, session, "TeaSessionCreated", now); err != nil {
-		return err
+		return domain.Session{}, err
 	}
-	return tx.Event(ctx, "TeaSessionCreated", actor.WorkspaceID, session.ID, session.Version, strconv.FormatInt(updateID, 10), now)
+	return session, tx.Event(ctx, "TeaSessionCreated", actor.WorkspaceID, session.ID, session.Version, correlation, now)
 }
 
 func (s *Service) repeat(ctx context.Context, tx Tx, updateID int64, actor Actor, chatID, threadID int64) error {
@@ -352,6 +357,9 @@ func (s *Service) changeSession(ctx context.Context, tx Tx, updateID int64, acto
 	if cmd == commandTimer {
 		return s.timerCommand(ctx, tx, updateID, actor, session, arg, chatID, threadID, now)
 	}
+	if cmd == "/timerrecipe" {
+		return s.recipeTimerCommand(ctx, tx, updateID, actor, session, arg, chatID, threadID)
+	}
 	event, err := s.applySessionChange(ctx, tx, actor, session, cmd, arg, now)
 	if err != nil {
 		return s.reply(ctx, tx, updateID, chatID, threadID, "Действие недоступно или формат неверен. Используйте /time, /place, /capacity, /format, /settea.")
@@ -368,6 +376,24 @@ func (s *Service) changeSession(ctx context.Context, tx Tx, updateID int64, acto
 	return tx.Event(ctx, event, actor.WorkspaceID, session.ID, session.Version, strconv.FormatInt(updateID, 10), now)
 }
 
+func (s *Service) recipeTimerCommand(ctx context.Context, tx Tx, updateID int64, actor Actor, session *domain.Session, arg string, chatID, threadID int64) error {
+	parts := strings.Fields(arg)
+	if len(parts) != 2 {
+		return s.reply(ctx, tx, updateID, chatID, threadID, "Формат: /timerrecipe UUID_рецепта номер_пролива")
+	}
+	step, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return s.reply(ctx, tx, updateID, chatID, threadID, "Номер пролива должен быть целым числом.")
+	}
+	if err := s.startRecipeTimer(ctx, tx, actor, session, parts[0], step, strconv.FormatInt(updateID, 10)); err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, domain.ErrTransition) {
+			return s.reply(ctx, tx, updateID, chatID, threadID, "Рецепт или пролив недоступен для этого чаепития.")
+		}
+		return err
+	}
+	return s.reply(ctx, tx, updateID, chatID, threadID, "Таймер пролива запущен.")
+}
+
 func (s *Service) applySessionChange(ctx context.Context, tx Tx, actor Actor, session *domain.Session, cmd, arg string, now time.Time) (string, error) {
 	switch cmd {
 	case "/ready":
@@ -377,13 +403,21 @@ func (s *Service) applySessionChange(ctx context.Context, tx Tx, actor Actor, se
 	case "/cancel":
 		return transitionEvent(session, domain.Canceled, now, "TeaSessionCanceled")
 	case "/settea":
+		if session.Status == domain.Completed || session.Status == domain.Canceled {
+			return "", domain.ErrTransition
+		}
+		if teaID, ok := strings.CutPrefix(arg, "catalog "); ok {
+			return selectCatalogTea(ctx, tx, session, teaID)
+		}
 		if arg == "" || len([]rune(arg)) > 80 {
 			return "", ErrSyntax
 		}
-		if session.Title == arg {
+		if session.Title == arg && session.TeaItemID == "" {
 			return "", nil
 		}
 		session.Title = arg
+		session.TeaItemID = ""
+		session.TeaType = ""
 		session.Version++
 		return "TeaSelected", nil
 	case "/place":
@@ -426,6 +460,65 @@ func (s *Service) applySessionChange(ctx context.Context, tx Tx, actor Actor, se
 	default:
 		return "", ErrSyntax
 	}
+}
+
+func selectCatalogTea(ctx context.Context, tx Tx, session *domain.Session, teaID string) (string, error) {
+	if _, err := uuid.Parse(teaID); err != nil {
+		return "", ErrSyntax
+	}
+	if session.Status == domain.Completed || session.Status == domain.Canceled {
+		return "", domain.ErrTransition
+	}
+	tea, err := tx.AvailableCatalogTea(ctx, session.Workspace, teaID)
+	if err != nil {
+		return "", err
+	}
+	if session.TeaItemID == tea.ID {
+		return "", nil
+	}
+	session.TeaItemID, session.Title, session.TeaType = tea.ID, tea.Name, tea.Category
+	session.Version++
+	return "TeaSelected", nil
+}
+
+// SelectTea attaches an available catalog tea to an existing session without changing availability.
+func (s *Service) SelectTea(ctx context.Context, chatID, telegramID int64, sessionID, teaID string,
+	expectedVersion int64) (domain.Session, error) {
+	if _, err := uuid.Parse(sessionID); err != nil {
+		return domain.Session{}, ErrNotFound
+	}
+	tx, err := s.store.Begin(ctx)
+	if err != nil {
+		return domain.Session{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	actor, err := tx.Actor(ctx, chatID, telegramID, "", false)
+	if err != nil {
+		return domain.Session{}, err
+	}
+	session, err := tx.FindSession(ctx, actor.WorkspaceID, sessionID, true)
+	if err != nil {
+		return domain.Session{}, err
+	}
+	if session.ChatID != chatID || session.Master != actor.UserID && actor.Role != adminRole {
+		return domain.Session{}, ErrForbidden
+	}
+	if session.Version != expectedVersion {
+		return domain.Session{}, ErrConflict
+	}
+	event, err := selectCatalogTea(ctx, tx, &session, teaID)
+	if err != nil {
+		return domain.Session{}, err
+	}
+	if event != "" {
+		if err := tx.SaveSession(ctx, &session); err != nil {
+			return domain.Session{}, err
+		}
+		if err := tx.Event(ctx, event, actor.WorkspaceID, session.ID, session.Version, uuid.NewString(), s.now().UTC()); err != nil {
+			return domain.Session{}, err
+		}
+	}
+	return session, tx.Commit(ctx)
 }
 
 func transitionEvent(session *domain.Session, next domain.Status, now time.Time, event string) (string, error) {
@@ -607,27 +700,42 @@ func (s *Service) participationCallback(ctx context.Context, tx Tx, updateID int
 	if target == "" && action != unreserveAction {
 		return staleButton, nil
 	}
-	if current.RSVP == target {
-		return "Уже учтено", nil
+	changed, err := s.updateRSVP(ctx, tx, actor, session, current, target, now, strconv.FormatInt(updateID, 10))
+	if errors.Is(err, domain.ErrCapacity) {
+		return "Свободных мест нет", nil
 	}
-	counts, err := tx.Counts(ctx, session.ID)
+	if errors.Is(err, domain.ErrTransition) {
+		return "Чаепитие уже закрыто", nil
+	}
 	if err != nil {
 		return "", err
 	}
+	if !changed {
+		return "Уже учтено", nil
+	}
+	return "Ответ обновлён", nil
+}
+
+func (s *Service) updateRSVP(ctx context.Context, tx Tx, actor Actor, session *domain.Session, current Participation,
+	target domain.RSVP, now time.Time, correlation string) (bool, error) {
+	if current.RSVP == target {
+		return false, nil
+	}
+	counts, err := tx.Counts(ctx, session.ID)
+	if err != nil {
+		return false, err
+	}
 	if err := session.CanReserve(current.RSVP, target, counts.Reserved); err != nil {
-		if errors.Is(err, domain.ErrCapacity) {
-			return "Свободных мест нет", nil
-		}
-		return "Чаепитие уже закрыто", nil
+		return false, err
 	}
 	if err := tx.SetParticipation(ctx, session.Workspace, session.ID, actor.UserID, target, false, now); err != nil {
-		return "", err
+		return false, err
 	}
 	session.Version++
 	if err := tx.SaveSession(ctx, session); err != nil {
-		return "", err
+		return false, err
 	}
-	return "Ответ обновлён", tx.Event(ctx, "ParticipationChanged", session.Workspace, session.ID, session.Version, strconv.FormatInt(updateID, 10), now)
+	return true, tx.Event(ctx, "ParticipationChanged", session.Workspace, session.ID, session.Version, correlation, now)
 }
 
 func (s *Service) acceptRequest(ctx context.Context, tx Tx, updateID int64, actor Actor, cb identity.CallbackQuery, id string, version int64) (string, error) {

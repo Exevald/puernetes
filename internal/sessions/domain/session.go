@@ -48,6 +48,7 @@ type Session struct {
 	CompletedAt   *time.Time
 	CanceledAt    *time.Time
 	Title         string
+	TeaItemID     string
 	TeaType       string
 	Format        string
 	Place         string

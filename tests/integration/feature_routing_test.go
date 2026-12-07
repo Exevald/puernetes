@@ -62,7 +62,7 @@ func TestCatalogAndScheduleWebhookRouting(t *testing.T) {
 	post := func(updateID int64, command string) {
 		t.Helper()
 		update := identity.Update{UpdateID: updateID, Message: &identity.Message{MessageID: updateID, Date: now.Unix(),
-			Chat: identity.Chat{ID: -2001, Type: groupType}, From: &identity.User{ID: 11, FirstName: "Admin"}, Text: command}}
+			Chat: identity.Chat{ID: -2001, Type: groupType}, From: &identity.User{ID: 11, FirstName: testAdminName}, Text: command}}
 		data, err := json.Marshal(update)
 		if err != nil {
 			t.Fatal(err)
