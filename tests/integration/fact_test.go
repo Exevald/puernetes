@@ -98,6 +98,10 @@ func TestDailyAndManualFacts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var acknowledgements int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM telegram_outbound WHERE update_id IN (2,3)`).Scan(&acknowledgements); err != nil || acknowledgements != 0 {
+		t.Fatalf("publish acknowledgements: %d %v", acknowledgements, err)
+	}
 	for i := 0; i < 2; i++ {
 		job, err := cardStore.ClaimTimer(ctx)
 		if err != nil || job.Kind != manualFactKind {
@@ -129,6 +133,10 @@ func TestDailyAndManualFacts(t *testing.T) {
 	var total int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM fact_delivery`).Scan(&total); err != nil || total != 3 {
 		t.Fatalf("member created delivery: %d %v", total, err)
+	}
+	var deniedReply string
+	if err := pool.QueryRow(ctx, `SELECT payload->>'text' FROM telegram_outbound WHERE update_id=4`).Scan(&deniedReply); err != nil || !strings.Contains(deniedReply, "администратор") {
+		t.Fatalf("missing denied reply: %q %v", deniedReply, err)
 	}
 	if _, err := service.Process(ctx, message(5, 11, -2001, "/facts off")); err != nil {
 		t.Fatal(err)

@@ -88,8 +88,10 @@ func (s *Service) Process(ctx context.Context, update identity.Update) (identity
 	if err != nil {
 		return identity.Result{}, err
 	}
-	if err := tx.Reply(ctx, s.botID, update.UpdateID, msg.Chat.ID, msg.MessageThreadID, text); err != nil {
-		return identity.Result{}, err
+	if text != "" {
+		if err := tx.Reply(ctx, s.botID, update.UpdateID, msg.Chat.ID, msg.MessageThreadID, text); err != nil {
+			return identity.Result{}, err
+		}
 	}
 	return identity.Result{}, tx.Commit(ctx)
 }
@@ -121,7 +123,7 @@ func (s *Service) command(ctx context.Context, tx Tx, setting Setting, role stri
 			}
 			return "", err
 		}
-		return "Факт поставлен в очередь для публикации.", nil
+		return "", nil
 	}
 	if len(parts) == 2 && (parts[1] == "on" || parts[1] == "off") {
 		enabled := parts[1] == "on"
