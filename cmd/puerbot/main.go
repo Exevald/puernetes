@@ -18,6 +18,8 @@ import (
 	"github.com/Exevald/puernetes/internal/bootstrap"
 	catalogapp "github.com/Exevald/puernetes/internal/catalog/app"
 	"github.com/Exevald/puernetes/internal/config"
+	factsapp "github.com/Exevald/puernetes/internal/facts/app"
+	factsource "github.com/Exevald/puernetes/internal/facts/source"
 	identity "github.com/Exevald/puernetes/internal/identity/app"
 	miniapp "github.com/Exevald/puernetes/internal/miniapp/app"
 	pollapp "github.com/Exevald/puernetes/internal/poll/app"
@@ -154,11 +156,14 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	catalog := catalogapp.New(postgres.NewCatalogStore(pool), me.ID, time.Now)
 	schedule := scheduleapp.New(postgres.NewScheduleStore(pool), time.Now, me.ID)
 	polls := pollapp.New(postgres.NewPollStore(pool), me.ID, time.Now)
+	factStore := postgres.NewFactStore(pool)
+	facts := factsapp.New(factStore, me.ID, time.Now, cfg.FactsEnabled)
 	handlers := []bootstrap.UpdateHandler{
 		{Handles: sessionapp.Handles, Process: sessions.Process},
 		{Handles: catalogapp.Handles, Process: catalog.Process},
 		{Handles: scheduleapp.Handles, Process: schedule.Process},
 		{Handles: pollapp.Handles, Process: polls.Process},
+		{Handles: factsapp.Handles, Process: facts.Process},
 	}
 	service.SetBotUsername(me.Username)
 	if err := service.Bootstrap(ctx); err != nil {
@@ -183,6 +188,10 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	go func() { defer workers.Done(); bootstrap.Deliver(ctx, postgres.NewOutboundStore(pool), client, log) }()
 	workers.Add(1)
 	go func() { defer workers.Done(); bootstrap.MaterializeSchedules(ctx, schedule, log) }()
+	if cfg.FactsEnabled {
+		workers.Add(1)
+		go func() { defer workers.Done(); bootstrap.Facts(ctx, facts, factsource.New(nil), log, time.Now) }()
+	}
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
@@ -191,7 +200,10 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	cardStore := postgres.NewCardStore(pool)
 	workers.Add(3)
 	go func() { defer workers.Done(); bootstrap.Cards(ctx, cardStore, client, log) }()
-	go func() { defer workers.Done(); bootstrap.Timers(ctx, cardStore, log, time.Now, client) }()
+	go func() {
+		defer workers.Done()
+		bootstrap.TimersWithFacts(ctx, cardStore, factStore, log, time.Now, client, cfg.FactsEnabled)
+	}()
 	go func() {
 		defer workers.Done()
 		bootstrap.Notifications(ctx, postgres.NewNotificationStore(pool), client, log)

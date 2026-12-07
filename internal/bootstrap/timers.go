@@ -11,7 +11,24 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const factDailyKind = "daily_fact"
+const factManualKind = "manual_fact"
+
 func Timers(ctx context.Context, store *postgres.CardStore, log *slog.Logger, now func() time.Time, clients ...*telegram.Client) {
+	var client *telegram.Client
+	if len(clients) > 0 {
+		client = clients[0]
+	}
+	runTimers(ctx, store, nil, log, now, client, false)
+}
+
+func TimersWithFacts(ctx context.Context, store *postgres.CardStore, facts *postgres.FactStore,
+	log *slog.Logger, now func() time.Time, client *telegram.Client, enabled bool) {
+	runTimers(ctx, store, facts, log, now, client, enabled)
+}
+
+func runTimers(ctx context.Context, store *postgres.CardStore, facts *postgres.FactStore,
+	log *slog.Logger, now func() time.Time, client *telegram.Client, enabled bool) {
 	for ctx.Err() == nil {
 		job, err := store.ClaimTimer(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -28,8 +45,14 @@ func Timers(ctx context.Context, store *postgres.CardStore, log *slog.Logger, no
 			err = store.ExpireRequest(ctx, job, now().UTC())
 		case job.Kind == "poll_close":
 			err = store.ClosePoll(ctx, job, now().UTC())
-		case len(clients) > 0 && clients[0] != nil:
-			err = deliverReminder(ctx, store, clients[0], job, now().UTC())
+		case job.Kind == factDailyKind || job.Kind == factManualKind:
+			if facts == nil {
+				err = errors.New("fact store unavailable")
+			} else {
+				err = DeliverFact(ctx, facts, client, job, now().UTC(), enabled)
+			}
+		case client != nil:
+			err = deliverReminder(ctx, store, client, job, now().UTC())
 		default:
 			err = errors.New("timer transport unavailable")
 		}
@@ -47,11 +70,56 @@ func Timers(ctx context.Context, store *postgres.CardStore, log *slog.Logger, no
 
 func knownTimerKind(kind string) bool {
 	switch kind {
-	case "request_expiry", "poll_close", "water", "brew", "pour", "planned_start", "ready_group":
+	case "request_expiry", "poll_close", "water", "brew", "pour", "planned_start", "ready_group", factDailyKind, factManualKind:
 		return true
 	default:
 		return false
 	}
+}
+
+func DeliverFact(ctx context.Context, store *postgres.FactStore, client *telegram.Client,
+	job postgres.TimerJob, now time.Time, enabled bool) error {
+	message, err := store.LoadJob(ctx, job)
+	if err != nil {
+		return err
+	}
+	if message.Status != "PENDING" || !enabled || !message.WorkspaceEnabled ||
+		(job.Kind == factDailyKind && !message.DailyEnabled) ||
+		(job.ExpiresAt != nil && now.After(*job.ExpiresAt)) {
+		return store.FinishJob(ctx, job, "SKIPPED", 0, now)
+	}
+	if job.Kind == factDailyKind {
+		zone, err := time.LoadLocation(message.Timezone)
+		if err != nil {
+			return err
+		}
+		if now.In(zone).Format("2006-01-02") != message.LocalDate.Format("2006-01-02") {
+			return store.FinishJob(ctx, job, "SKIPPED", 0, now)
+		}
+	}
+	if client == nil {
+		return errors.New("fact transport unavailable")
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	label := "🍵 Факт дня: "
+	if job.Kind == factManualKind {
+		label = "🍵 Чайный факт: "
+	}
+	messageID, err := client.SendMessageRef(sendCtx, telegram.SendMessageRequest{
+		ChatID: message.ChatID, MessageThreadID: message.ThreadID, Text: label + message.Text + "\nИсточник: " + message.SourceURL})
+	cancel()
+	if err == nil {
+		return store.FinishJob(ctx, job, "SENT", messageID, now)
+	}
+	var apiErr *telegram.APIError
+	if errors.As(err, &apiErr) && apiErr.Code == 429 {
+		return err
+	}
+	status := "UNCERTAIN"
+	if errors.As(err, &apiErr) && apiErr.Code >= 400 && apiErr.Code < 500 {
+		status = "FAILED"
+	}
+	return store.FinishJob(ctx, job, status, 0, now)
 }
 
 func deliverReminder(ctx context.Context, store *postgres.CardStore, client *telegram.Client, job postgres.TimerJob, now time.Time) error {

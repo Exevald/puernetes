@@ -39,6 +39,7 @@ services:
       MINI_APP_URL: ${MINI_APP_URL:-}
       MINI_APP_SESSION_SECRET: ${MINI_APP_SESSION_SECRET:-}
       MINI_APP_STATIC_DIR: /web
+      FACTS_ENABLED: ${FACTS_ENABLED:-true}
     ports:
       - "127.0.0.1:8080:8080"
 

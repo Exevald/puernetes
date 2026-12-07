@@ -26,6 +26,7 @@ type Config struct {
 	MiniAppURL       string
 	MiniAppSecret    string
 	MiniAppStaticDir string
+	FactsEnabled     bool
 	AllowedChats     map[int64]int64 // chat ID -> bootstrap administrator Telegram user ID
 	RequestTTL       time.Duration
 }
@@ -51,11 +52,20 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 		MiniAppURL:       get("MINI_APP_URL", ""),
 		MiniAppSecret:    get("MINI_APP_SESSION_SECRET", ""),
 		MiniAppStaticDir: get("MINI_APP_STATIC_DIR", "web/dist"),
+		FactsEnabled:     true,
 		AllowedChats:     make(map[int64]int64),
 		RequestTTL:       time.Hour,
 	}
 	if err := configureMiniApp(&cfg, get); err != nil {
 		return Config{}, err
+	}
+	switch get("FACTS_ENABLED", "true") {
+	case "true":
+		cfg.FactsEnabled = true
+	case "false":
+		cfg.FactsEnabled = false
+	default:
+		return Config{}, errors.New("FACTS_ENABLED must be true or false")
 	}
 	requestTTL, err := parseRequestTTL(get("TEA_REQUEST_TTL", "60m"))
 	if err != nil {

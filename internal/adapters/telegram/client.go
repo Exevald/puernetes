@@ -223,7 +223,7 @@ func (c *Client) SetCommands(ctx context.Context) error {
 		{"teaadd", "Добавить чай"}, {"teastatus", "Изменить наличие чая"}, {"teaimport", "Импорт заказа с просмотром"},
 		{"recipe", "Рецепты чая"}, {"recipeadd", "Добавить рецепт чая"},
 		{"scheduleadd", "Создать регулярное чаепитие"}, {"schedulerules", "Регулярные чаепития"},
-		{"scheduleoff", "Отключить регулярное правило"}}}, nil)
+		{"scheduleoff", "Отключить регулярное правило"}, {"facts", "Ежедневные факты о чае"}}}, nil)
 }
 
 // SetMiniAppMenu configures the private-chat menu; the web URL opens in Telegram's WebView.
