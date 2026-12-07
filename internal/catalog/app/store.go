@@ -50,4 +50,8 @@ type Tx interface {
 	CreateImportDraft(context.Context, ImportDraft) (ImportDraft, error)
 	FindImportDraft(context.Context, string, string) (ImportDraft, error)
 	ConfirmImportDraft(context.Context, ImportDraft, []string, time.Time) error
+	RecipeActor(context.Context, string, int64, int64) (Actor, error)
+	CreateRecipe(context.Context, domain.Recipe) (domain.Recipe, error)
+	ListRecipes(context.Context, string, string, string, bool) ([]domain.Recipe, error)
+	RecipeEvent(context.Context, domain.Recipe, string, time.Time) error
 }

@@ -20,6 +20,8 @@ const (
 	pageSize         = 10
 	privateChatType  = "private"
 	stockCommand     = "/stock"
+	recipeCommand    = "/recipe"
+	recipeAddCommand = "/recipeadd"
 	staleButtonReply = "Кнопка устарела"
 	noCatalogAccess  = "Нет доступа"
 )
@@ -62,11 +64,14 @@ func Handles(update identity.Update) bool {
 	if update.Callback != nil {
 		return strings.HasPrefix(update.Callback.Data, "cat:")
 	}
-	if update.Message == nil || update.Message.Chat.Type == privateChatType {
+	if update.Message == nil {
 		return false
 	}
+	if update.Message.Chat.Type == privateChatType {
+		return command(update.Message.Text) == recipeCommand || command(update.Message.Text) == recipeAddCommand
+	}
 	switch command(update.Message.Text) {
-	case stockCommand, "/catalog", "/teaadd", "/teastatus", "/random", "/teaimport":
+	case stockCommand, "/catalog", "/teaadd", "/teastatus", "/random", "/teaimport", recipeCommand, recipeAddCommand:
 		return true
 	default:
 		return false
@@ -104,8 +109,11 @@ func (s *Service) Process(ctx context.Context, update identity.Update) (identity
 }
 
 func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {
-	if msg.From == nil || msg.From.IsBot || msg.Chat.Type == privateChatType {
+	if msg.From == nil || msg.From.IsBot {
 		return nil
+	}
+	if msg.Chat.Type == privateChatType {
+		return s.recipeMessage(ctx, tx, updateID, msg, Actor{}, true)
 	}
 	actor, err := tx.Actor(ctx, msg.Chat.ID, msg.From.ID, msg.From.FirstName, true)
 	if errors.Is(err, ErrNotFound) {
@@ -121,6 +129,8 @@ func (s *Service) message(ctx context.Context, tx Tx, updateID int64, msg identi
 		return s.randomReply(ctx, tx, updateID, msg, actor)
 	case "/teaimport":
 		return s.importPreview(ctx, tx, updateID, msg, actor)
+	case recipeCommand, recipeAddCommand:
+		return s.recipeMessage(ctx, tx, updateID, msg, actor, false)
 	case "/teaadd":
 		if actor.Role != adminRole {
 			return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, "Каталог меняет администратор.", nil)
