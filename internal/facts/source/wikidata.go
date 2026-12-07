@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +62,44 @@ var culturalSites = map[string]bool{
 	"Q19852428": true, "Q48928978": true, "Q140693109": true, "Q1038473": true,
 	"Q43286": true, "Q273834": true, "Q1069411": true, "Q71229": true,
 	"Q471765": true, "Q499552": true, "Q651278": true,
+}
+
+// culturalSeed is a snapshot of the curated Wikidata P757 claims from 7 December 2026.
+//
+//go:embed cultural_seed.json
+var culturalSeed []byte
+
+// Seed supplies a starter corpus when the remote endpoint is temporarily unavailable.
+func Seed() ([]app.Candidate, error) {
+	var rows []struct {
+		ID       string `json:"id"`
+		Label    string `json:"label"`
+		UNESCOID string `json:"unesco_id"`
+	}
+	if err := json.Unmarshal(culturalSeed, &rows); err != nil {
+		return nil, fmt.Errorf("decode cultural seed: %w", err)
+	}
+	if len(rows) != len(culturalSites) {
+		return nil, errors.New("cultural seed is incomplete")
+	}
+	candidates := make([]app.Candidate, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if seen[row.ID] {
+			return nil, errors.New("duplicate cultural seed ID")
+		}
+		seen[row.ID] = true
+		candidate, ok := culturalCandidate(binding{
+			Item:       bindingValue{Value: "http://www.wikidata.org/entity/" + row.ID},
+			Label:      bindingValue{Value: row.Label, Lang: "ru"},
+			Identifier: bindingValue{Value: row.UNESCOID},
+		})
+		if !ok {
+			return nil, errors.New("invalid cultural seed claim")
+		}
+		candidates = append(candidates, candidate)
+	}
+	return candidates, nil
 }
 
 type Collector struct{ client *http.Client }

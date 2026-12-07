@@ -169,6 +169,18 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	if err := service.Bootstrap(ctx); err != nil {
 		return nil, err
 	}
+	if cfg.FactsEnabled {
+		seed, err := factsource.Seed()
+		if err != nil {
+			return nil, err
+		}
+		seedCtx, seedCancel := context.WithTimeout(ctx, 15*time.Second)
+		_, err = facts.Ingest(seedCtx, seed)
+		seedCancel()
+		if err != nil {
+			return nil, fmt.Errorf("seed facts: %w", err)
+		}
+	}
 	commandCtx, commandCancel := context.WithTimeout(ctx, 10*time.Second)
 	if err := client.SetCommands(commandCtx); err != nil {
 		log.Warn("Telegram command registration failed", "operation", "set_commands", "error", err)

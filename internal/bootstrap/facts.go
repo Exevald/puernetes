@@ -47,11 +47,13 @@ func Facts(ctx context.Context, publisher FactPublisher, collector FactCollector
 
 func collectFacts(ctx context.Context, publisher FactPublisher, collector FactCollector) error {
 	collectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	items, err := collector.Collect(collectCtx)
+	cancel()
 	if len(items) == 0 {
 		return err
 	}
-	_, ingestErr := publisher.Ingest(collectCtx, items)
+	ingestCtx, ingestCancel := context.WithTimeout(ctx, 15*time.Second)
+	defer ingestCancel()
+	_, ingestErr := publisher.Ingest(ingestCtx, items)
 	return errors.Join(err, ingestErr)
 }

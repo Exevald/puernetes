@@ -4,7 +4,6 @@ package integration_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/Exevald/puernetes/internal/adapters/telegram"
 	"github.com/Exevald/puernetes/internal/bootstrap"
 	facts "github.com/Exevald/puernetes/internal/facts/app"
+	factsource "github.com/Exevald/puernetes/internal/facts/source"
 	identity "github.com/Exevald/puernetes/internal/identity/app"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -56,12 +56,11 @@ func TestDailyAndManualFacts(t *testing.T) {
 	if count, err := service.Materialize(ctx); err != nil || count != 0 {
 		t.Fatalf("empty corpus: %d %v", count, err)
 	}
-	items := make([]facts.Candidate, 30)
-	for i := range items {
-		items[i] = facts.Candidate{Category: "CULTURE", TextRU: fmt.Sprintf("Проверяемый факт номер %d о китайской культуре.", i),
-			SourceID: fmt.Sprintf("test-%d", i), SourceURL: fmt.Sprintf("https://example.test/fact/%d", i)}
+	items, err := factsource.Seed()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if count, err := service.Ingest(ctx, items); err != nil || count != 30 {
+	if count, err := service.Ingest(ctx, items); err != nil || count != len(items) || count < 30 {
 		t.Fatalf("ingest: %d %v", count, err)
 	}
 	if count, err := service.Materialize(ctx); err != nil || count != 1 {
