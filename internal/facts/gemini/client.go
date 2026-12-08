@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -19,6 +20,7 @@ const (
 	defaultModel   = "gemini-3.5-flash-lite"
 	maxSourceBytes = 16 << 10
 	maxReplyBytes  = 64 << 10
+	apiSpacing     = 7 * time.Second
 	schemaObject   = "object"
 	schemaString   = "string"
 	schemaRequired = "required"
@@ -57,9 +59,12 @@ type Draft struct {
 
 // Client calls Gemini without storing interactions or giving the model tools.
 type Client struct {
-	key   string
-	model string
-	http  *http.Client
+	key      string
+	model    string
+	http     *http.Client
+	mu       sync.Mutex
+	nextCall time.Time
+	interval time.Duration
 }
 
 // New keeps the API key server-side. A nil HTTP client gets a bounded timeout.
@@ -75,7 +80,7 @@ func New(key, model string, httpClient *http.Client) *Client {
 	if client.Timeout == 0 || client.Timeout > 30*time.Second {
 		client.Timeout = 30 * time.Second
 	}
-	return &Client{key: key, model: model, http: &client}
+	return &Client{key: key, model: model, http: &client, interval: apiSpacing}
 }
 
 // Generate proposes a short fact grounded in exact source-field quotes.
@@ -188,6 +193,9 @@ func (c *Client) call(ctx context.Context, prompt string, outputSchema schema, t
 	if c.key == "" {
 		return ErrUnavailable
 	}
+	if err := c.waitTurn(ctx); err != nil {
+		return err
+	}
 	body, err := json.Marshal(struct {
 		Model          string `json:"model"`
 		Input          string `json:"input"`
@@ -264,4 +272,24 @@ func (c *Client) call(ctx context.Context, prompt string, outputSchema schema, t
 		return ErrRejected
 	}
 	return nil
+}
+
+func (c *Client) waitTurn(ctx context.Context) error {
+	c.mu.Lock()
+	ready := time.Now()
+	if c.nextCall.After(ready) {
+		ready = c.nextCall
+	}
+	c.nextCall = ready.Add(c.interval)
+	c.mu.Unlock()
+	if delay := time.Until(ready); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return ctx.Err()
 }

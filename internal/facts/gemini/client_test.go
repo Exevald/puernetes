@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -73,6 +74,7 @@ func TestGenerateAndVerifyContract(t *testing.T) {
 		}
 		return reply(http.StatusOK, interaction(t, map[string]bool{"accepted": true})), nil
 	})})
+	client.interval = 0
 	draft, err := client.Generate(context.Background(), testInput())
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +85,26 @@ func TestGenerateAndVerifyContract(t *testing.T) {
 	accepted, err := client.Verify(context.Background(), testInput(), draft)
 	if err != nil || !accepted || requests != 2 {
 		t.Fatalf("verification: accepted=%v requests=%d error=%v", accepted, requests, err)
+	}
+}
+
+func TestRateLimiterSpacesCallsAndRespectsCancellation(t *testing.T) {
+	client := New("test-key", "", nil)
+	client.interval = 20 * time.Millisecond
+	if err := client.waitTurn(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := client.waitTurn(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) < 15*time.Millisecond {
+		t.Fatal("API calls were not spaced")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := client.waitTurn(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
 	}
 }
 

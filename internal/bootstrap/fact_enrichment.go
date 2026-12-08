@@ -57,7 +57,7 @@ func EnrichedFacts(ctx context.Context, publisher FactPublisher, enricher *facts
 	var nextCollect time.Time
 	for ctx.Err() == nil {
 		if enricher != nil && !now().Before(nextCollect) {
-			runCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+			runCtx, cancel := context.WithTimeout(ctx, 40*time.Minute)
 			accepted, rejected, err := enricher.Run(runCtx)
 			cancel()
 			if err != nil && ctx.Err() == nil {
