@@ -62,7 +62,7 @@ func (c *Collector) CollectRecords(ctx context.Context) ([]Record, error) {
 }
 
 func (c *Collector) museumJSON(ctx context.Context, address string, dst any) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, http.NoBody)
 	if err != nil {

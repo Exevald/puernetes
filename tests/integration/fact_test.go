@@ -28,6 +28,7 @@ const factTestChina = "China"
 const factTestTeaBowl = "Tea Bowl"
 const factTestCultureField = "culture"
 const factTestTitleField = "title"
+const factTestCleveland = "cleveland"
 
 //nolint:gocognit,gocyclo // The same database lifecycle exercises scheduling, rights, delivery, and replay.
 func TestDailyAndManualFacts(t *testing.T) {
@@ -97,7 +98,7 @@ func TestDailyAndManualFacts(t *testing.T) {
 	if err != nil || claimed {
 		t.Fatalf("accepted source reprocessed: %v %v", claimed, err)
 	}
-	richSource := factRecordSource{records: []facts.SourceRecord{{Provider: "cleveland", ExternalID: "9002", SourceURL: "https://clevelandart.org/art/9002", Category: facts.CategoryTea, Fields: map[string]string{factTestTitleField: factTestTeaBowl, factTestCultureField: factTestChina}}}}
+	richSource := factRecordSource{records: []facts.SourceRecord{{Provider: factTestCleveland, ExternalID: "9002", SourceURL: "https://clevelandart.org/art/9002", Category: facts.CategoryTea, Fields: map[string]string{factTestTitleField: factTestTeaBowl, factTestCultureField: factTestChina}}}}
 	enricher := facts.NewEnricher(richSource, factRecordWriter{draft: draft}, store, func() time.Time { return now })
 	if accepted, rejected, err := enricher.Run(ctx); err != nil || accepted != 1 || rejected != 0 {
 		t.Fatalf("enrichment: accepted=%d rejected=%d err=%v", accepted, rejected, err)
@@ -297,6 +298,14 @@ func TestDailyAndManualFacts(t *testing.T) {
 	if oldActive || !newActive {
 		t.Fatalf("revision availability: old=%v new=%v", oldActive, newActive)
 	}
+	invalidThenValid := factRecordSource{records: []facts.SourceRecord{
+		{Provider: factTestCleveland, ExternalID: "9003", SourceURL: "https://clevelandart.org/art/9003", Category: facts.CategoryTea, Fields: map[string]string{factTestTitleField: factTestTeaBowl, factTestCultureField: factTestChina}},
+		{Provider: factTestCleveland, ExternalID: "9004", SourceURL: "https://clevelandart.org/art/9004", Category: facts.CategoryTea, Fields: map[string]string{factTestTitleField: factTestTeaBowl, factTestCultureField: factTestChina}},
+	}}
+	enricher = facts.NewEnricher(invalidThenValid, factRecordWriter{draft: draft, badID: "9003"}, store, func() time.Time { return now })
+	if accepted, rejected, err := enricher.Run(ctx); err != nil || accepted != 1 || rejected != 1 {
+		t.Fatalf("unusable draft blocked batch: accepted=%d rejected=%d err=%v", accepted, rejected, err)
+	}
 }
 
 type factRecordSource struct{ records []facts.SourceRecord }
@@ -305,9 +314,15 @@ func (s factRecordSource) CollectRecords(context.Context) ([]facts.SourceRecord,
 	return s.records, nil
 }
 
-type factRecordWriter struct{ draft facts.Draft }
+type factRecordWriter struct {
+	draft facts.Draft
+	badID string
+}
 
-func (w factRecordWriter) Generate(context.Context, facts.SourceRecord) (facts.Draft, error) {
+func (w factRecordWriter) Generate(_ context.Context, record facts.SourceRecord) (facts.Draft, error) {
+	if record.ExternalID == w.badID {
+		return facts.Draft{}, facts.ErrUnusableDraft
+	}
 	return w.draft, nil
 }
 

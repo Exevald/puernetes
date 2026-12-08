@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -29,6 +30,9 @@ type factWriterAdapter struct{ client *gemini.Client }
 
 func (a factWriterAdapter) Generate(ctx context.Context, r facts.SourceRecord) (facts.Draft, error) {
 	d, err := a.client.Generate(ctx, gemini.Input{Provider: r.Provider, ExternalID: r.ExternalID, Category: r.Category, URL: r.SourceURL, Fields: r.Fields})
+	if errors.Is(err, gemini.ErrInvalidDraft) || errors.Is(err, gemini.ErrRejected) {
+		return facts.Draft{}, facts.ErrUnusableDraft
+	}
 	return convertDraft(d), err
 }
 func (a factWriterAdapter) Verify(ctx context.Context, r facts.SourceRecord, d facts.Draft) (bool, error) {

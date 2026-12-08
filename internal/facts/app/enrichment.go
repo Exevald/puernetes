@@ -19,6 +19,8 @@ const maxRecordsPerRun = 30
 const CategoryTea = "TEA"
 const CategoryCulture = "CULTURE"
 
+var ErrUnusableDraft = errors.New("unusable fact draft")
+
 var digits = regexp.MustCompile(`\d+`)
 
 type SourceRecord struct {
@@ -80,34 +82,41 @@ func (e *Enricher) Run(ctx context.Context) (accepted, rejected int, runErr erro
 			continue
 		}
 		claimed++
-		draft, err := e.writer.Generate(ctx, record)
+		published, err := e.processClaimed(ctx, record, current)
 		if err != nil {
-			return accepted, rejected, errors.Join(sourceErr, e.store.RejectRecord(ctx, record, "generation", current, current.Add(time.Hour)), err)
-		}
-		if err := validateDraft(record, draft); err != nil {
-			if saveErr := e.store.RejectRecord(ctx, record, "invalid_draft", current, time.Time{}); saveErr != nil {
-				return accepted, rejected, errors.Join(sourceErr, saveErr)
-			}
-			rejected++
-			continue
-		}
-		verified, err := e.writer.Verify(ctx, record, draft)
-		if err != nil {
-			return accepted, rejected, errors.Join(sourceErr, e.store.RejectRecord(ctx, record, "verification", current, current.Add(time.Hour)), err)
-		}
-		if !verified {
-			if saveErr := e.store.RejectRecord(ctx, record, "unsupported", current, time.Time{}); saveErr != nil {
-				return accepted, rejected, errors.Join(sourceErr, saveErr)
-			}
-			rejected++
-			continue
-		}
-		if err := e.store.AcceptRecord(ctx, record, draft, GenerationVersion, current); err != nil {
 			return accepted, rejected, errors.Join(sourceErr, err)
 		}
-		accepted++
+		if published {
+			accepted++
+		} else {
+			rejected++
+		}
 	}
 	return accepted, rejected, sourceErr
+}
+
+func (e *Enricher) processClaimed(ctx context.Context, record SourceRecord, now time.Time) (bool, error) {
+	draft, err := e.writer.Generate(ctx, record)
+	if errors.Is(err, ErrUnusableDraft) {
+		return false, e.store.RejectRecord(ctx, record, "unusable_draft", now, time.Time{})
+	}
+	if err != nil {
+		return false, errors.Join(e.store.RejectRecord(ctx, record, "generation", now, now.Add(time.Hour)), err)
+	}
+	if err := validateDraft(record, draft); err != nil {
+		return false, e.store.RejectRecord(ctx, record, "invalid_draft", now, time.Time{})
+	}
+	verified, err := e.writer.Verify(ctx, record, draft)
+	if err != nil {
+		return false, errors.Join(e.store.RejectRecord(ctx, record, "verification", now, now.Add(time.Hour)), err)
+	}
+	if !verified {
+		return false, e.store.RejectRecord(ctx, record, "unsupported", now, time.Time{})
+	}
+	if err := e.store.AcceptRecord(ctx, record, draft, GenerationVersion, now); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func orderRecords(records []SourceRecord) []SourceRecord {
