@@ -62,7 +62,7 @@ func EnrichedFacts(ctx context.Context, publisher FactPublisher, enricher *facts
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				log.Warn("fact enrichment failed", "operation", "enrich_facts", "accepted", accepted, "rejected", rejected, "error", err)
-				nextCollect = now().Add(time.Hour)
+				nextCollect = now().Add(factRetryDelay(err))
 			} else {
 				log.Info("fact enrichment finished", "accepted", accepted, "rejected", rejected)
 				nextCollect = now().Add(24 * time.Hour)
@@ -79,6 +79,13 @@ func EnrichedFacts(ctx context.Context, publisher FactPublisher, enricher *facts
 		case <-ticker.C:
 		}
 	}
+}
+
+func factRetryDelay(err error) time.Duration {
+	if errors.Is(err, gemini.ErrUnavailable) || errors.Is(err, gemini.ErrRateLimited) {
+		return 5 * time.Minute
+	}
+	return time.Hour
 }
 
 func NewFactEnricher(collector *source.Collector, writer *gemini.Client, store facts.EnrichmentStore, now func() time.Time) *facts.Enricher {
