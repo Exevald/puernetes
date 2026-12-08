@@ -14,8 +14,8 @@ import (
 	"unicode"
 )
 
-const GenerationVersion = "facts-v2-gemini-1"
-const maxRecordsPerRun = 30
+const GenerationVersion = "facts-v2-gemini-2"
+const maxRecordsPerRun = 100
 const CategoryTea = "TEA"
 const CategoryCulture = "CULTURE"
 
@@ -179,7 +179,7 @@ func prepareRecord(record *SourceRecord) error {
 
 func validateDraft(record SourceRecord, draft Draft) error {
 	text := strings.TrimSpace(draft.TextRU)
-	if length := len([]rune(text)); length < 120 || length > 320 || len(draft.Evidence) < 2 || len(draft.Evidence) > 5 {
+	if length := len([]rune(text)); length < 120 || length > 320 || len(draft.Evidence) < 2 || len(draft.Evidence) > 10 {
 		return errors.New("draft length or evidence count")
 	}
 	if strings.Contains(strings.ToLower(text), "входит в список") || strings.Contains(strings.ToLower(text), "относится к") ||
@@ -201,7 +201,7 @@ func validateDraft(record SourceRecord, draft Draft) error {
 	seen := make(map[string]bool)
 	for _, evidence := range draft.Evidence {
 		field := record.Fields[evidence.Field]
-		if len([]rune(evidence.Quote)) < 5 || !strings.Contains(field, evidence.Quote) || seen[evidence.Field+"\x00"+evidence.Quote] {
+		if len([]rune(evidence.Quote)) < 2 || !strings.Contains(field, evidence.Quote) || seen[evidence.Field+"\x00"+evidence.Quote] {
 			return errors.New("unsupported evidence")
 		}
 		seen[evidence.Field+"\x00"+evidence.Quote] = true

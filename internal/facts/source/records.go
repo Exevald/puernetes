@@ -19,6 +19,7 @@ import (
 
 var chinaWord = regexp.MustCompile(`(?i)\b(china|chinese)\b`)
 var teaWord = regexp.MustCompile(`(?i)\b(tea|teapot|teaware)\b`)
+var errSourceBlocked = errors.New("museum API denied further requests")
 
 const (
 	metAPI           = "https://collectionapi.metmuseum.org/public/collection/v1.1/search"
@@ -33,6 +34,8 @@ const (
 	fieldMaterial    = "material"
 	fieldObjectType  = "object_type"
 	fieldDescription = "description"
+	queryTea         = "tea"
+	queryPorcelain   = "porcelain"
 )
 
 // Record contains a bounded, source-backed museum object. Fields has only the
@@ -75,6 +78,9 @@ func (c *Collector) museumJSON(ctx context.Context, address string, dst any) err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+			return errSourceBlocked
+		}
 		return fmt.Errorf("museum API status %d", resp.StatusCode)
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, maxMuseumBody)).Decode(dst)
@@ -83,29 +89,43 @@ func (c *Collector) museumJSON(ctx context.Context, address string, dst any) err
 func (c *Collector) metRecords(ctx context.Context) ([]Record, error) {
 	var records []Record
 	var errs []error
-	for _, search := range []struct{ query, category string }{{"tea", categoryTea}, {"porcelain", categoryCulture}} {
-		values := url.Values{"q": {search.query}, "geoLocation": {"China"}, "limit": {"24"}, "offset": {"0"}}
+	seen := make(map[int64]bool)
+	for _, search := range []struct {
+		query, category string
+		offset          int
+	}{
+		{queryTea, categoryTea, 0}, {queryTea, categoryTea, 24}, {queryTea, categoryTea, 48}, {queryTea, categoryTea, 72},
+		{queryPorcelain, categoryCulture, 0}, {queryPorcelain, categoryCulture, 24}, {queryPorcelain, categoryCulture, 48},
+	} {
+		values := url.Values{"q": {search.query}, "geoLocation": {"China"}, "limit": {"24"}, "offset": {strconv.Itoa(search.offset)}}
 		var result struct {
 			ObjectIDs []int64 `json:"objectIDs"`
 		}
 		if err := c.museumJSON(ctx, metAPI+"?"+values.Encode(), &result); err != nil {
 			errs = append(errs, fmt.Errorf("met search: %w", err))
+			if errors.Is(err, errSourceBlocked) {
+				break
+			}
 			continue
 		}
 		for i, id := range result.ObjectIDs {
 			if i >= 24 {
 				break
 			}
-			if id <= 0 {
+			if id <= 0 || seen[id] {
 				continue
 			}
 			var obj metObject
 			if err := c.museumJSON(ctx, metObjectAPI+strconv.FormatInt(id, 10), &obj); err != nil {
 				errs = append(errs, fmt.Errorf("met object: %w", err))
+				if errors.Is(err, errSourceBlocked) {
+					return records, errors.Join(errs...)
+				}
 				continue
 			}
 			if rec, ok := obj.record(search.category); ok {
 				records = append(records, rec)
+				seen[id] = true
 			}
 		}
 	}
@@ -144,21 +164,36 @@ func (o metObject) record(category string) (Record, bool) {
 func (c *Collector) clevelandRecords(ctx context.Context) ([]Record, error) {
 	var records []Record
 	var errs []error
-	for _, search := range []struct{ query, category string }{{"tea", categoryTea}, {"porcelain", categoryCulture}} {
-		values := url.Values{"q": {search.query}, "cc0": {""}, "limit": {"100"}, "skip": {"0"}}
+	seen := make(map[int64]bool)
+	for _, search := range []struct {
+		query, category string
+		skip            int
+	}{
+		{queryTea, categoryTea, 0}, {queryTea, categoryTea, 100}, {queryTea, categoryTea, 200},
+		{"teapot", categoryTea, 0}, {"tea bowl", categoryTea, 0}, {"tea caddy", categoryTea, 0},
+		{queryPorcelain, categoryCulture, 0}, {"jade", categoryCulture, 0},
+	} {
+		values := url.Values{"q": {search.query}, "cc0": {""}, "limit": {"100"}, "skip": {strconv.Itoa(search.skip)}}
 		var result struct {
 			Data []clevelandObject `json:"data"`
 		}
 		if err := c.museumJSON(ctx, clevelandAPI+"?"+values.Encode(), &result); err != nil {
 			errs = append(errs, fmt.Errorf("cleveland search: %w", err))
+			if errors.Is(err, errSourceBlocked) {
+				break
+			}
 			continue
 		}
 		for i, obj := range result.Data {
 			if i >= 100 {
 				break
 			}
+			if seen[obj.ID] {
+				continue
+			}
 			if rec, ok := obj.record(search.category); ok {
 				records = append(records, rec)
+				seen[obj.ID] = true
 			}
 		}
 	}

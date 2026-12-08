@@ -281,7 +281,7 @@ func TestDailyAndManualFacts(t *testing.T) {
 		t.Fatalf("changed source claim: %v %v", claimed, err)
 	}
 	var disabledBeforeRegeneration bool
-	if err := pool.QueryRow(ctx, `SELECT NOT publishable FROM fact WHERE source_id=$1`, "met:9001:"+previousRevision[:16]).Scan(&disabledBeforeRegeneration); err != nil || !disabledBeforeRegeneration {
+	if err := pool.QueryRow(ctx, `SELECT NOT publishable FROM fact WHERE source_id LIKE $1`, "met:9001:"+previousRevision[:16]+":%").Scan(&disabledBeforeRegeneration); err != nil || !disabledBeforeRegeneration {
 		t.Fatalf("stale revision remained publishable: %v %v", disabledBeforeRegeneration, err)
 	}
 	draft.TextRU += " Обновлённое описание подтверждено каталогом."
@@ -289,14 +289,35 @@ func TestDailyAndManualFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var oldActive, newActive bool
-	if err := pool.QueryRow(ctx, `SELECT publishable FROM fact WHERE source_id=$1`, "met:9001:"+previousRevision[:16]).Scan(&oldActive); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT publishable FROM fact WHERE source_id LIKE $1`, "met:9001:"+previousRevision[:16]+":%").Scan(&oldActive); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT publishable FROM fact WHERE source_id=$1`, "met:9001:"+record.Revision[:16]).Scan(&newActive); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT publishable FROM fact WHERE source_id LIKE $1`, "met:9001:"+record.Revision[:16]+":%").Scan(&newActive); err != nil {
 		t.Fatal(err)
 	}
 	if oldActive || !newActive {
 		t.Fatalf("revision availability: old=%v new=%v", oldActive, newActive)
+	}
+	previousText := draft.TextRU
+	versionNext := facts.GenerationVersion + "-next"
+	claimed, err = store.ClaimRecord(ctx, record, versionNext, now)
+	if err != nil || !claimed {
+		t.Fatalf("new generation claim: %v %v", claimed, err)
+	}
+	draft.TextRU += " Обновлённая формулировка остаётся привязанной к источнику."
+	if err := store.AcceptRecord(ctx, record, draft, versionNext, now); err != nil {
+		t.Fatal(err)
+	}
+	var preservedText string
+	var versionRows, activeRows int
+	if err := pool.QueryRow(ctx, `SELECT text_ru FROM fact WHERE source_id LIKE $1 AND generation_version=$2`, "met:9001:"+record.Revision[:16]+":%", facts.GenerationVersion).Scan(&preservedText); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE publishable) FROM fact WHERE source_id LIKE $1`, "met:9001:"+record.Revision[:16]+":%").Scan(&versionRows, &activeRows); err != nil {
+		t.Fatal(err)
+	}
+	if preservedText != previousText || versionRows != 2 || activeRows != 1 {
+		t.Fatalf("generation history: text=%q rows=%d active=%d", preservedText, versionRows, activeRows)
 	}
 	invalidThenValid := factRecordSource{records: []facts.SourceRecord{
 		{Provider: factTestCleveland, ExternalID: "9003", SourceURL: "https://clevelandart.org/art/9003", Category: facts.CategoryTea, Fields: map[string]string{factTestTitleField: factTestTeaBowl, factTestCultureField: factTestChina}},

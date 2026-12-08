@@ -80,7 +80,8 @@ func (s *FactStore) AcceptRecord(ctx context.Context, r facts.SourceRecord, d fa
 	if err != nil {
 		return err
 	}
-	sourceID := r.Provider + ":" + r.ExternalID + ":" + r.Revision[:16]
+	versionHash := sha256.Sum256([]byte(version))
+	sourceID := r.Provider + ":" + r.ExternalID + ":" + r.Revision[:16] + ":" + hex.EncodeToString(versionHash[:4])
 	sum := sha256.Sum256([]byte(sourceID + "\x00" + d.TextRU))
 	hash := hex.EncodeToString(sum[:])
 	var factID string

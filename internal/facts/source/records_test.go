@@ -9,11 +9,13 @@ import (
 )
 
 func TestCollectRecordsMuseumContracts(t *testing.T) {
+	seenTeaOffsets := make(map[string]bool)
 	client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
 		var body string
 		switch {
 		case strings.Contains(req.URL.Host, "collectionapi") && strings.HasSuffix(req.URL.Path, "/search"):
 			if req.URL.Query().Get("q") == "tea" {
+				seenTeaOffsets[req.URL.Query().Get("offset")] = true
 				body = `{"objectIDs":[1,2]}`
 			} else {
 				body = `{"objectIDs":[3]}`
@@ -42,6 +44,9 @@ func TestCollectRecordsMuseumContracts(t *testing.T) {
 	if len(records) != 3 {
 		t.Fatalf("got %d records: %+v", len(records), records)
 	}
+	if len(seenTeaOffsets) != 4 {
+		t.Fatalf("expected bounded Met pagination, offsets=%v", seenTeaOffsets)
+	}
 	if records[0].Provider != "met" || records[0].Category != "TEA" || records[1].Category != "CULTURE" {
 		t.Fatalf("unexpected Met records: %+v", records)
 	}
@@ -66,6 +71,21 @@ func TestCollectRecordsPartialFailure(t *testing.T) {
 	records, err := New(client).CollectRecords(context.Background())
 	if err == nil || len(records) != 1 {
 		t.Fatalf("records=%+v err=%v", records, err)
+	}
+}
+
+func TestMetStopsAfterAccessDenied(t *testing.T) {
+	metCalls := 0
+	client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Host, "collectionapi") {
+			metCalls++
+			return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader("denied")), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[]}`)), Header: make(http.Header)}, nil
+	})}
+	_, err := New(client).CollectRecords(context.Background())
+	if err == nil || metCalls != 1 {
+		t.Fatalf("Met calls after access denied: %d, err=%v", metCalls, err)
 	}
 }
 
