@@ -52,7 +52,7 @@ func convertDraft(d gemini.Draft) facts.Draft {
 
 // EnrichedFacts refreshes public metadata daily; publication scheduling remains hourly.
 func EnrichedFacts(ctx context.Context, publisher FactPublisher, enricher *facts.Enricher, log *slog.Logger, now func() time.Time) {
-	ticker := time.NewTicker(time.Hour)
+	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	var nextCollect time.Time
 	for ctx.Err() == nil {
