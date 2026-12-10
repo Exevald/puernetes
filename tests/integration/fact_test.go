@@ -327,6 +327,35 @@ func TestDailyAndManualFacts(t *testing.T) {
 	if accepted, rejected, err := enricher.Run(ctx); err != nil || accepted != 1 || rejected != 1 {
 		t.Fatalf("unusable draft blocked batch: accepted=%d rejected=%d err=%v", accepted, rejected, err)
 	}
+	if err := identity.New(adapterpostgres.NewIdentityStore(pool), 777,
+		map[int64]int64{-2002: 33}, "Europe/Moscow").Bootstrap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var historyWorkspaceID, historyFactID string
+	if err := pool.QueryRow(ctx, `SELECT id FROM workspace WHERE tg_chat_id=-2002`).Scan(&historyWorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO fact(category,text_ru,source_url,source_id,content_hash,publishable,provider)
+		VALUES('CULTURE','Исторический проверенный факт о культуре.','https://clevelandart.org/art/9005','history-culture','history-culture',false,'cleveland')
+		RETURNING id`).Scan(&historyFactID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := pool.Exec(ctx, `INSERT INTO fact_delivery(workspace_id,fact_id,local_date,kind,bot_id,update_id,status)
+			VALUES($1,$2,$3,'MANUAL',777,$4,'SENT')`, historyWorkspaceID, historyFactID,
+			fmt.Sprintf("2026-12-%02d", 7+i), 900+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	if count, err := service.Materialize(ctx); err != nil || count < 1 {
+		t.Fatalf("schedule after source revision: %d %v", count, err)
+	}
+	var nextCategory string
+	if err := pool.QueryRow(ctx, `SELECT f.category FROM fact_delivery d JOIN fact f ON f.id=d.fact_id
+		WHERE d.workspace_id=$1 AND d.kind='DAILY'`, historyWorkspaceID).Scan(&nextCategory); err != nil || nextCategory != facts.CategoryTea {
+		t.Fatalf("historical culture deliveries should select tea: %q %v", nextCategory, err)
+	}
 }
 
 type factRecordSource struct{ records []facts.SourceRecord }

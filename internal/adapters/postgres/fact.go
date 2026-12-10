@@ -30,7 +30,7 @@ const (
 		GROUP BY f.id ORDER BY max(d.local_date) ASC NULLS FIRST,
 		md5(f.id::text || $1::text || $2::date::text) LIMIT 1`
 	factTopicCountQuery = `SELECT count(*) FILTER (WHERE f.category='TEA'),count(*) FILTER (WHERE f.category='CULTURE')
-		FROM fact_delivery d JOIN fact f ON f.id=d.fact_id WHERE d.workspace_id=$1 AND f.publishable=true AND d.status IN ('PENDING','SENT','UNCERTAIN')`
+		FROM fact_delivery d JOIN fact f ON f.id=d.fact_id WHERE d.workspace_id=$1 AND f.provider IS NOT NULL AND d.status IN ('PENDING','SENT','UNCERTAIN')`
 	factDailyInsertQuery = `INSERT INTO fact_delivery(workspace_id,fact_id,local_date,kind)
 		VALUES($1,$2,$3,'DAILY') ON CONFLICT DO NOTHING RETURNING id`
 	factManualInsertQuery = `INSERT INTO fact_delivery(workspace_id,fact_id,local_date,kind,bot_id,update_id,thread_id)
