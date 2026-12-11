@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"math/big"
 	"strings"
@@ -17,7 +18,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func Cards(ctx context.Context, store *postgres.CardStore, client *telegram.Client, log *slog.Logger) {
+func Cards(ctx context.Context, store *postgres.CardStore, client *telegram.Client, log *slog.Logger, botUsername ...string) {
+	username := ""
+	if len(botUsername) > 0 {
+		username = botUsername[0]
+	}
 	for ctx.Err() == nil {
 		release, acquired, err := store.Leadership(ctx)
 		if err != nil {
@@ -29,12 +34,12 @@ func Cards(ctx context.Context, store *postgres.CardStore, client *telegram.Clie
 			pause(ctx, time.Second)
 			continue
 		}
-		runCards(ctx, store, client, log)
+		runCards(ctx, store, client, log, username)
 		release()
 	}
 }
 
-func runCards(ctx context.Context, store *postgres.CardStore, client *telegram.Client, log *slog.Logger) {
+func runCards(ctx context.Context, store *postgres.CardStore, client *telegram.Client, log *slog.Logger, botUsername string) {
 	for ctx.Err() == nil {
 		event, err := store.ClaimEvent(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -47,7 +52,7 @@ func runCards(ctx context.Context, store *postgres.CardStore, client *telegram.C
 			continue
 		}
 		cardCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err = deliverCard(cardCtx, store, client, event)
+		err = deliverCard(cardCtx, store, client, event, botUsername)
 		cancel()
 		if err == nil {
 			err = store.FinishEvent(ctx, event, "SENT", 0)
@@ -81,7 +86,7 @@ func retryDelay(attempts int, apiErr *telegram.APIError) time.Duration {
 	return min(base+time.Duration(jitter.Int64()), 5*time.Minute)
 }
 
-func deliverCard(ctx context.Context, store *postgres.CardStore, client *telegram.Client, event postgres.CardEvent) error {
+func deliverCard(ctx context.Context, store *postgres.CardStore, client *telegram.Client, event postgres.CardEvent, botUsername string) error {
 	if !strings.HasPrefix(event.Type, "Tea") && !strings.HasPrefix(event.Type, "Session") && event.Type != "ParticipationChanged" && event.Type != "AttendanceConfirmed" {
 		return nil
 	}
@@ -122,7 +127,7 @@ func deliverCard(ctx context.Context, store *postgres.CardStore, client *telegra
 	if card.AppliedVersion >= card.Session.Version && card.Session.CardMessageID != 0 {
 		return store.QueueSubscribers(ctx, event, card.Session)
 	}
-	text, markup := renderSession(card)
+	text, markup := renderSession(card, botUsername)
 	messageID, err := publishCard(ctx, client, card.Session.ChatID, card.Session.ThreadID, card.Session.CardMessageID, text, markup)
 	if err != nil {
 		return err
@@ -134,10 +139,10 @@ func deliverCard(ctx context.Context, store *postgres.CardStore, client *telegra
 }
 
 func renderPoll(poll pollDomain.Poll) (text string, buttons *telegram.Markup) {
-	lines := []string{"🍵 Что заварим?"}
+	lines := []string{"🍵 <b>Что заварим?</b>"}
 	markup := &telegram.Markup{}
 	for _, option := range poll.Options {
-		lines = append(lines, fmt.Sprintf("%d. %s — %d", option.Position, option.Title, option.Votes))
+		lines = append(lines, fmt.Sprintf("%d. %s — %d", option.Position, html.EscapeString(option.Title), option.Votes))
 		if poll.Status == pollDomain.OpenStatus {
 			markup.InlineKeyboard = append(markup.InlineKeyboard, []telegram.Button{{
 				Text: option.Title, Data: fmt.Sprintf("p:v:%s:%d", poll.ID, option.Position),
@@ -149,7 +154,7 @@ func renderPoll(poll pollDomain.Poll) (text string, buttons *telegram.Markup) {
 		return strings.Join(lines, "\n"), markup
 	}
 	if poll.Winner != 0 {
-		lines = append(lines, fmt.Sprintf("Предложение: %s. Чаепитие не создано.", poll.Options[poll.Winner-1].Title))
+		lines = append(lines, fmt.Sprintf("Предложение: %s. Чаепитие не создано.", html.EscapeString(poll.Options[poll.Winner-1].Title)))
 		return strings.Join(lines, "\n"), nil
 	}
 	ties := poll.Tied()
@@ -171,7 +176,7 @@ func renderPoll(poll pollDomain.Poll) (text string, buttons *telegram.Markup) {
 
 func publishCard(ctx context.Context, client *telegram.Client, chatID, threadID, messageID int64, text string, markup *telegram.Markup) (int64, error) {
 	if messageID != 0 {
-		err := client.EditMessage(ctx, telegram.EditMessageRequest{ChatID: chatID, MessageID: messageID, Text: text, ReplyMarkup: markup})
+		err := client.EditMessage(ctx, telegram.EditMessageRequest{ChatID: chatID, MessageID: messageID, Text: text, ParseMode: "HTML", ReplyMarkup: markup})
 		if err == nil {
 			return messageID, nil
 		}
@@ -189,10 +194,10 @@ func publishCard(ctx context.Context, client *telegram.Client, chatID, threadID,
 			return 0, err
 		}
 	}
-	return client.SendMessageRef(ctx, telegram.SendMessageRequest{ChatID: chatID, MessageThreadID: threadID, Text: text, ReplyMarkup: markup})
+	return client.SendMessageRef(ctx, telegram.SendMessageRequest{ChatID: chatID, MessageThreadID: threadID, Text: text, ParseMode: "HTML", ReplyMarkup: markup})
 }
 
-func renderSession(card postgres.SessionCard) (text string, markup *telegram.Markup) {
+func renderSession(card postgres.SessionCard, botUsername string) (text string, markup *telegram.Markup) {
 	s := card.Session
 	title := s.Title
 	if title == "" {
@@ -202,7 +207,8 @@ func renderSession(card postgres.SessionCard) (text string, markup *telegram.Mar
 	if name == "" {
 		name = "Участник"
 	}
-	lines := []string{"🍵 " + title, "Мастер: " + name, "Статус: " + string(s.Status)}
+	status := map[domain.Status]string{domain.Planned: "Запланировано", domain.Preparing: "Готовим", domain.Brewing: "Завариваем", domain.Ready: "Чай готов", domain.Completed: "Завершено", domain.Canceled: "Отменено"}[s.Status]
+	lines := []string{"🍵 <b>" + html.EscapeString(title) + "</b>", "<b>" + status + "</b> · Мастер: " + html.EscapeString(name)}
 	if s.PlannedAt != nil {
 		zone, err := time.LoadLocation(card.Timezone)
 		if err == nil {
@@ -210,9 +216,10 @@ func renderSession(card postgres.SessionCard) (text string, markup *telegram.Mar
 		}
 	}
 	if s.Place != "" {
-		lines = append(lines, "Место: "+s.Place)
+		lines = append(lines, "Место: "+html.EscapeString(s.Place))
 	}
-	lines = append(lines, "Формат: "+s.Format)
+	format := map[string]string{"gongfu": "Гунфу", "mugs": "Кружки", "unspecified": "Не указан"}[s.Format]
+	lines = append(lines, "Формат: "+format)
 	lines = append(lines, fmt.Sprintf("Идут: %d · позже: %d · оставьте кружку: %d", card.Counts.Going, card.Counts.Later, card.Counts.SaveCup))
 	if s.Capacity != nil {
 		lines = append(lines, fmt.Sprintf("Мест: %d/%d", card.Counts.Reserved, *s.Capacity))
@@ -226,6 +233,9 @@ func renderSession(card postgres.SessionCard) (text string, markup *telegram.Mar
 	}
 	if s.Status == domain.Completed {
 		add("Я пил чай", "checkin")
+		if botUsername != "" {
+			markup.InlineKeyboard = append(markup.InlineKeyboard, []telegram.Button{{Text: "⭐ Оценить в личном чате", URL: "https://t.me/" + botUsername + "?start=rate_" + s.ID}})
+		}
 		return strings.Join(lines, "\n"), markup
 	}
 	markup.InlineKeyboard = append(markup.InlineKeyboard, []telegram.Button{
@@ -249,6 +259,9 @@ func renderSession(card postgres.SessionCard) (text string, markup *telegram.Mar
 	}
 	if s.Status == domain.Ready {
 		add("Я пил чай", "checkin")
+		if botUsername != "" {
+			markup.InlineKeyboard = append(markup.InlineKeyboard, []telegram.Button{{Text: "⭐ Оценить в личном чате", URL: "https://t.me/" + botUsername + "?start=rate_" + s.ID}})
+		}
 		add("Завершить", "finish")
 	}
 	add("Выбрать чай", "settea")
@@ -259,12 +272,12 @@ func renderSession(card postgres.SessionCard) (text string, markup *telegram.Mar
 
 func renderRequest(card postgres.RequestCard) (text string, markup *telegram.Markup) {
 	r := card.Request
-	text = "🍵 Кто готов заварить?"
+	text = "🍵 <b>Кто готов заварить?</b>"
 	if r.TeaType != "" {
-		text += "\nЧай: " + r.TeaType
+		text += "\nЧай: " + html.EscapeString(r.TeaType)
 	}
 	if r.Status != "OPEN" {
-		return text + "\nСтатус: " + r.Status, nil
+		return text + "\n" + map[string]string{"ACCEPTED": "Мастер найден", "CANCELED": "Запрос отменён", "EXPIRED": "Время вышло"}[r.Status], nil
 	}
 	zone, err := time.LoadLocation(card.Timezone)
 	if err == nil {

@@ -26,6 +26,7 @@ import (
 	pollapp "github.com/Exevald/puernetes/internal/poll/app"
 	scheduleapp "github.com/Exevald/puernetes/internal/schedule/app"
 	sessionapp "github.com/Exevald/puernetes/internal/sessions/app"
+	tastingapp "github.com/Exevald/puernetes/internal/tasting/app"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -159,7 +160,9 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	polls := pollapp.New(postgres.NewPollStore(pool), me.ID, time.Now)
 	factStore := postgres.NewFactStore(pool)
 	facts := factsapp.New(factStore, me.ID, time.Now, cfg.FactsEnabled)
+	tasting := tastingapp.New(postgres.NewTastingStore(pool), me.ID, time.Now)
 	handlers := []bootstrap.UpdateHandler{
+		{Handles: tastingapp.Handles, Process: tasting.Process},
 		{Handles: sessionapp.Handles, Process: sessions.Process},
 		{Handles: catalogapp.Handles, Process: catalog.Process},
 		{Handles: scheduleapp.Handles, Process: schedule.Process},
@@ -206,7 +209,7 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	}()
 	cardStore := postgres.NewCardStore(pool)
 	workers.Add(3)
-	go func() { defer workers.Done(); bootstrap.Cards(ctx, cardStore, client, log) }()
+	go func() { defer workers.Done(); bootstrap.Cards(ctx, cardStore, client, log, me.Username) }()
 	go func() {
 		defer workers.Done()
 		bootstrap.TimersWithFacts(ctx, cardStore, factStore, log, time.Now, client, cfg.FactsEnabled)

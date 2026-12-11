@@ -232,10 +232,25 @@ func (s *Service) listReply(ctx context.Context, tx Tx, updateID int64, msg iden
 	if hasNext {
 		items = items[:pageSize]
 	}
-	lines := []string{fmt.Sprintf("🍵 Каталог · стр. %d:", page)}
+	heading := "🍃 Каталог чая"
+	if availableOnly {
+		heading = "🍃 Доступные чаи"
+	}
+	lines := []string{fmt.Sprintf("%s · страница %d", heading, page)}
+	if query != "" {
+		lines = append(lines, "Поиск: «"+query+"»")
+	}
 	var rows [][]identity.Button
-	for _, item := range items {
-		lines = append(lines, fmt.Sprintf("%s · %s · #%s", item.Name, item.Status, item.ID[:8]))
+	for i, item := range items {
+		state := "⚪ Закончился"
+		if item.Status == domain.Available {
+			state = "🟢 В наличии"
+		}
+		category := item.Category
+		if category == "" {
+			category = "Категория не указана"
+		}
+		lines = append(lines, fmt.Sprintf("\n%d. %s\n   %s · %s · #%s", i+1, item.Name, category, state, item.ID[:8]))
 		if canEditCatalog(actor.Role) && item.Status != domain.Archived {
 			rows = append(rows, []identity.Button{
 				{Text: "В наличии #" + item.ID[:8], Data: fmt.Sprintf("cat:a:%s:%d", item.ID, item.Version)},

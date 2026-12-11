@@ -178,7 +178,7 @@ func (s *Service) groupMessage(ctx context.Context, tx Tx, updateID int64, msg M
 	case "/help":
 		return s.enqueue(ctx, tx, updateID, "help", SendMessageRequest{
 			ChatID: msg.Chat.ID, MessageThreadID: msg.MessageThreadID,
-			Text: "🍵 /shu — начать шу; /tea [чай] — начать чаепитие; /tea в HH:MM — запланировать; /now — текущие; /schedule — запланированные; /schedulerules — регулярные; /scheduleadd HH:MM daily|weekdays — создать правило; /stock — доступные чаи; /catalog — каталог; /random [категория] — случайный доступный чай; /recipe UUID — рецепты чая; /stats [today|week|month], /status — статистика; /request [чай] — найти мастера; /repeat — повторить прошлое. Мастер: /ready, /finish, /cancel, /settea, /time, /place, /capacity, /format, /timer 5m, /timer brew 2m, /timer pour 30s. Администратор: /timerpreset, /notify, /quiet, /timezone, /groupplace, /dmflag, /retention, /role, /teaadd, /teastatus, /teaimport, /recipeadd, /nlp off|shadow, /facts status|publish|on|off|time HH:MM. Серии: /scheduleoff UUID. Разметка: /shadow в личном чате. Личные настройки: /settings, /subscribe, /privacy.",
+			Text: "🍵 /shu — начать шу; /tea [чай] — начать чаепитие; /tea в HH:MM — запланировать; /now — текущие; /schedule — запланированные; /schedulerules — регулярные; /scheduleadd HH:MM daily|weekdays — создать правило; /stock — доступные чаи; /catalog — каталог; /random [категория] — случайный доступный чай; /recipe UUID — рецепты чая; /stats [today|week|month], /status — статистика; /top — рейтинг чаёв; /request [чай] — найти мастера; /repeat — повторить прошлое. Мастер: /ready, /finish, /cancel, /settea, /time, /place, /capacity, /format, /timer 5m, /timer brew 2m, /timer pour 30s. Администратор: /timerpreset, /notify, /quiet, /timezone, /groupplace, /dmflag, /retention, /role, /teaadd, /teastatus, /teaimport, /recipeadd, /nlp off|shadow, /facts status|publish|on|off|time HH:MM. Серии: /scheduleoff UUID. Разметка: /shadow в личном чате. Личные настройки: /settings, /subscribe, /rate, /profile, /privacy.",
 		})
 	case "/settings", "/start":
 		hint := "Личные настройки доступны в личном чате бота: /settings."
@@ -197,7 +197,7 @@ func (s *Service) privateCommand(ctx context.Context, tx Tx, updateID int64, use
 	switch command(msg.Text) {
 	case "/help":
 		return s.enqueue(ctx, tx, updateID, "help", SendMessageRequest{ChatID: msg.Chat.ID,
-			Text: "🍵 Команды: /start — начать, /settings — настройки, /subscribe — подписки, /privacy — данные, /export — экспорт, /delete — удаление, /recipe UUID — рецепты чая, /recipeadd — личный рецепт, /shadow — разметка NLP для администраторов, /help — справка."})
+			Text: "🍵 Команды: /start — начать, /settings — настройки, /subscribe — подписки, /privacy — данные, /export — экспорт, /delete — удаление, /recipe UUID — рецепты чая, /recipeadd — личный рецепт, /rate — оценить посещённое, /profile — чайный паспорт, /shadow — разметка NLP для администраторов, /help — справка."})
 	case "/start", "/settings":
 		req, err := s.settingsRequest(ctx, tx, userID, msg.Chat.ID)
 		if err != nil {

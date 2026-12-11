@@ -89,7 +89,7 @@ func verifyCombinedSchedule(ctx context.Context, t *testing.T, pool *pgxpool.Poo
 	if err := pool.QueryRow(ctx, `SELECT payload::text FROM telegram_outbound WHERE bot_id=777 AND update_id=40`).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(payload, "регулярно") || !strings.Contains(payload, "· 01.11 01:30 ·") {
+	if !strings.Contains(payload, "регулярно") || !strings.Contains(payload, "• 01.11 01:30 ·") {
 		t.Fatalf("schedule did not combine occurrences and rules: %s", payload)
 	}
 	other := identity.Update{UpdateID: 41, Message: &identity.Message{Chat: identity.Chat{ID: -2002, Type: groupType},

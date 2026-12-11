@@ -64,5 +64,5 @@ func (s *Service) status(ctx context.Context, tx Tx, updateID int64, actor Actor
 		return err
 	}
 	return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID,
-		fmt.Sprintf("🍵 Сейчас активных чаепитий: %d · запланировано: %d", len(current), len(planned)))
+		fmt.Sprintf("🍵 Сейчас в чайной\nАктивные чаепития: %d\nЗапланировано: %d\n\n/now — карточки · /schedule — расписание", len(current), len(planned)))
 }

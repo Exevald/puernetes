@@ -242,7 +242,7 @@ func (s *Service) scheduleList(ctx context.Context, tx Tx, updateID int64, actor
 	if err != nil {
 		return err
 	}
-	lines := make([]string, 0, len(list))
+	lines := []string{"🗓 Запланированные чаепития"}
 	for _, session := range list {
 		if session.PlannedAt == nil {
 			continue
@@ -251,14 +251,14 @@ func (s *Service) scheduleList(ctx context.Context, tx Tx, updateID int64, actor
 		if title == "" {
 			title = unknownTea
 		}
-		lines = append(lines, fmt.Sprintf("🍵 %s · %s · #%s", title, session.PlannedAt.In(zone).Format("02.01 15:04"), session.ID[:8]))
+		lines = append(lines, fmt.Sprintf("• %s · %s · #%s", session.PlannedAt.In(zone).Format("02.01 15:04"), title, session.ID[:8]))
 	}
 	for _, rule := range rules {
 		title := rule.Title
 		if title == "" {
 			title = unknownTea
 		}
-		line := fmt.Sprintf("🍵 %s · регулярно %s %02d:%02d (%s) · #%s", title,
+		line := fmt.Sprintf("• %s · регулярно %s %02d:%02d (%s) · #%s", title,
 			scheduleDays(rule.WeekdaysMask), rule.LocalTimeMinutes/60, rule.LocalTimeMinutes%60,
 			rule.Timezone, rule.ID[:8])
 		if len(strings.Join(lines, "\n"))+len(line)+1 > identity.MaxMessageBytes {

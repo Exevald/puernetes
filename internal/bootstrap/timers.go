@@ -110,12 +110,12 @@ func DeliverFact(ctx context.Context, store *postgres.FactStore, client *telegra
 		return errors.New("fact transport unavailable")
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	label := "🍵 Факт дня: "
+	label := "🍵 Факт дня\n\n"
 	if job.Kind == factManualKind {
-		label = "🍵 Чайный факт: "
+		label = "🍵 Чайный факт\n\n"
 	}
 	messageID, err := client.SendMessageRef(sendCtx, telegram.SendMessageRequest{
-		ChatID: message.ChatID, MessageThreadID: message.ThreadID, Text: label + message.Text + "\nИсточник: " + message.SourceURL})
+		ChatID: message.ChatID, MessageThreadID: message.ThreadID, Text: label + message.Text + "\n\n↗ Источник: " + message.SourceURL})
 	cancel()
 	if err == nil {
 		return store.FinishJob(ctx, job, "SENT", messageID, now)
