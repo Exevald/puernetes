@@ -53,15 +53,15 @@ const (
 		WHERE p.workspace_id=$1 AND p.user_id=$2 AND p.attended_at IS NOT NULL`
 	tastingReviewsQuery = `SELECT r.session_id,r.tea_name,r.score,p.attended_at FROM tea_review r
 		JOIN participation p ON p.session_id=r.session_id AND p.user_id=r.user_id
-		WHERE r.workspace_id=$1 AND r.user_id=$2 ORDER BY p.attended_at DESC LIMIT 5`
+		WHERE r.workspace_id=$1 AND r.user_id=$2 ORDER BY p.attended_at DESC,r.session_id LIMIT 6 OFFSET $3`
 	tastingVisitsQuery = `SELECT s.title,p.attended_at FROM participation p JOIN tea_session s
 		ON s.id=p.session_id AND s.workspace_id=p.workspace_id
 		WHERE p.workspace_id=$1 AND p.user_id=$2 AND p.attended_at IS NOT NULL
-		ORDER BY p.attended_at DESC,s.id LIMIT 5`
+		ORDER BY p.attended_at DESC,s.id LIMIT 6 OFFSET $3`
 	tastingTeasQuery = `SELECT t.id,t.name,f.tea_item_id IS NOT NULL FROM tea_item t
 		LEFT JOIN tea_favorite f ON f.tea_item_id=t.id AND f.user_id=$2
 		WHERE t.workspace_id=$1 AND (t.status='AVAILABLE' OR f.tea_item_id IS NOT NULL)
-		ORDER BY f.tea_item_id IS NOT NULL DESC,t.name,t.id LIMIT 10`
+		ORDER BY f.tea_item_id IS NOT NULL DESC,t.name,t.id LIMIT 6 OFFSET $3`
 	tastingFavoriteTeaQuery = `SELECT t.workspace_id FROM tea_item t JOIN membership m ON m.workspace_id=t.workspace_id
 		JOIN workspace w ON w.id=t.workspace_id WHERE t.id=$1 AND m.user_id=$2
 		AND m.status='ACTIVE' AND m.observed_at IS NOT NULL AND w.enabled=true FOR UPDATE OF t`
@@ -188,7 +188,7 @@ func (t *tastingTx) SetNotes(ctx context.Context, userID, sessionID, notes strin
 	}
 	return nil
 }
-func (t *tastingTx) Profile(ctx context.Context, userID, workspaceID string) (tasting.Profile, error) {
+func (t *tastingTx) Profile(ctx context.Context, userID, workspaceID string, page int) (tasting.Profile, error) {
 	var profile tasting.Profile
 	err := t.tx.QueryRow(ctx, tastingProfileAccessQuery, workspaceID, userID).Scan(&profile.Group)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -200,7 +200,8 @@ func (t *tastingTx) Profile(ctx context.Context, userID, workspaceID string) (ta
 	if err := t.tx.QueryRow(ctx, tastingVisitedQuery, workspaceID, userID).Scan(&profile.Visited, &profile.Categories, &profile.Regions); err != nil {
 		return profile, err
 	}
-	rows, err := t.tx.Query(ctx, tastingReviewsQuery, workspaceID, userID)
+	offset := page * tasting.ProfilePageSize
+	rows, err := t.tx.Query(ctx, tastingReviewsQuery, workspaceID, userID, offset)
 	if err != nil {
 		return profile, err
 	}
@@ -217,7 +218,11 @@ func (t *tastingTx) Profile(ctx context.Context, userID, workspaceID string) (ta
 	if err != nil {
 		return profile, err
 	}
-	rows, err = t.tx.Query(ctx, tastingVisitsQuery, workspaceID, userID)
+	if len(profile.Reviews) > tasting.ProfilePageSize {
+		profile.HasMore = true
+		profile.Reviews = profile.Reviews[:tasting.ProfilePageSize]
+	}
+	rows, err = t.tx.Query(ctx, tastingVisitsQuery, workspaceID, userID, offset)
 	if err != nil {
 		return profile, err
 	}
@@ -234,7 +239,11 @@ func (t *tastingTx) Profile(ctx context.Context, userID, workspaceID string) (ta
 	if err != nil {
 		return profile, err
 	}
-	rows, err = t.tx.Query(ctx, tastingTeasQuery, workspaceID, userID)
+	if len(profile.Visits) > tasting.ProfilePageSize {
+		profile.HasMore = true
+		profile.Visits = profile.Visits[:tasting.ProfilePageSize]
+	}
+	rows, err = t.tx.Query(ctx, tastingTeasQuery, workspaceID, userID, offset)
 	if err != nil {
 		return profile, err
 	}
@@ -246,7 +255,14 @@ func (t *tastingTx) Profile(ctx context.Context, userID, workspaceID string) (ta
 		}
 		profile.Teas = append(profile.Teas, item)
 	}
-	return profile, rows.Err()
+	if err := rows.Err(); err != nil {
+		return profile, err
+	}
+	if len(profile.Teas) > tasting.ProfilePageSize {
+		profile.HasMore = true
+		profile.Teas = profile.Teas[:tasting.ProfilePageSize]
+	}
+	return profile, nil
 }
 func (t *tastingTx) ToggleFavorite(ctx context.Context, userID, teaID string) (string, error) {
 	var workspaceID string

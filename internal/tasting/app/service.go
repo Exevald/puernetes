@@ -23,6 +23,7 @@ const (
 	privateChatType = "private"
 	commandRateNote = "/ratenote"
 	staleButton     = "Кнопка устарела"
+	ProfilePageSize = 5
 )
 
 type Workspace struct{ ID, Title string }
@@ -53,6 +54,7 @@ type Profile struct {
 	Reviews             []Review
 	Visits              []Visit
 	Teas                []Tea
+	HasMore             bool
 }
 type TopItem struct {
 	Name    string
@@ -75,7 +77,7 @@ type Tx interface {
 	SaveReview(context.Context, string, string, Session, int) error
 	DeleteReview(context.Context, string, string) error
 	SetNotes(context.Context, string, string, string, []string) error
-	Profile(context.Context, string, string) (Profile, error)
+	Profile(context.Context, string, string, int) (Profile, error)
 	ToggleFavorite(context.Context, string, string) (string, error)
 	Top(context.Context, string) ([]TopItem, error)
 	Reply(context.Context, int64, int64, string, string, int64, []byte) error
@@ -275,7 +277,14 @@ func (s *Service) callback(ctx context.Context, tx Tx, updateID int64, cb identi
 		}
 		return "Оценка удалена", s.reply(ctx, tx, updateID, "review_deleted", cb.Message.Chat.ID, cb.Message.MessageID, "⭐ Оценка удалена. История посещения осталась в паспорте.", nil)
 	case "p":
-		return "", s.profileCard(ctx, tx, updateID, userID, cb.Message.Chat.ID, cb.Message.MessageID, id)
+		page := 0
+		if len(parts) == 4 {
+			page, err = strconv.Atoi(parts[3])
+			if err != nil || page < 0 || page > 10000 {
+				return staleButton, nil
+			}
+		}
+		return "", s.profileCard(ctx, tx, updateID, userID, cb.Message.Chat.ID, cb.Message.MessageID, id, page)
 	case "f":
 		workspaceID, err := tx.ToggleFavorite(ctx, userID, id)
 		if errors.Is(err, ErrAccess) {
@@ -284,7 +293,7 @@ func (s *Service) callback(ctx context.Context, tx Tx, updateID int64, cb identi
 		if err != nil {
 			return "", err
 		}
-		return "Избранное обновлено", s.profileCard(ctx, tx, updateID, userID, cb.Message.Chat.ID, cb.Message.MessageID, workspaceID)
+		return "Избранное обновлено", s.profileCard(ctx, tx, updateID, userID, cb.Message.Chat.ID, cb.Message.MessageID, workspaceID, 0)
 	}
 	return staleButton, nil
 }
@@ -379,7 +388,7 @@ func (s *Service) profileMenu(ctx context.Context, tx Tx, updateID int64, userID
 		return err
 	}
 	if len(workspaces) == 1 {
-		return s.profileCard(ctx, tx, updateID, userID, chatID, 0, workspaces[0].ID)
+		return s.profileCard(ctx, tx, updateID, userID, chatID, 0, workspaces[0].ID, 0)
 	}
 	markup := &identity.Markup{}
 	for _, workspace := range workspaces {
@@ -391,15 +400,15 @@ func (s *Service) profileMenu(ctx context.Context, tx Tx, updateID int64, userID
 	return s.reply(ctx, tx, updateID, "profile", chatID, 0, "🍃 <b>Чайный паспорт</b>\nВыберите группу:", markup)
 }
 
-func (s *Service) profileCard(ctx context.Context, tx Tx, updateID int64, userID string, chatID, messageID int64, workspaceID string) error {
-	profile, err := tx.Profile(ctx, userID, workspaceID)
+func (s *Service) profileCard(ctx context.Context, tx Tx, updateID int64, userID string, chatID, messageID int64, workspaceID string, page int) error {
+	profile, err := tx.Profile(ctx, userID, workspaceID, page)
 	if errors.Is(err, ErrAccess) {
 		return s.reply(ctx, tx, updateID, "no_access", chatID, messageID, "Нет доступа к этой группе.", nil)
 	}
 	if err != nil {
 		return err
 	}
-	lines := []string{"🍃 <b>Чайный паспорт</b>", html.EscapeString(profile.Group), fmt.Sprintf("Попробовано чаёв из каталога: <b>%d</b>", profile.Visited)}
+	lines := []string{"🍃 <b>Чайный паспорт</b> · стр. " + strconv.Itoa(page+1), html.EscapeString(profile.Group), fmt.Sprintf("Попробовано чаёв из каталога: <b>%d</b>", profile.Visited)}
 	if len(profile.Categories) > 0 {
 		lines = append(lines, "Категории: "+html.EscapeString(strings.Join(profile.Categories, ", ")))
 	}
@@ -437,6 +446,12 @@ func (s *Service) profileCard(ctx context.Context, tx Tx, updateID int64, userID
 	}
 	if len(profile.Teas) == 0 {
 		lines = append(lines, "Доступных чаёв пока нет.")
+	}
+	if page > 0 {
+		markup.InlineKeyboard = append(markup.InlineKeyboard, []identity.Button{{Text: "← Назад", Data: fmt.Sprintf("t:p:%s:%d", workspaceID, page-1)}})
+	}
+	if profile.HasMore {
+		markup.InlineKeyboard = append(markup.InlineKeyboard, []identity.Button{{Text: "Далее →", Data: fmt.Sprintf("t:p:%s:%d", workspaceID, page+1)}})
 	}
 	return s.reply(ctx, tx, updateID, "profile_card", chatID, messageID, strings.Join(lines, "\n"), markup)
 }

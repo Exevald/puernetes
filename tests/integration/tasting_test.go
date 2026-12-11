@@ -144,6 +144,17 @@ func TestTastingPrivateRatingsAndPassport(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT notes,tags FROM tea_review WHERE session_id=$1 AND user_id=$2`, sessionID, adminID).Scan(&notes, &tags); err != nil || notes != "Сладкий и мягкий" || len(tags) != 2 {
 		t.Fatalf("notes: %q %v %v", notes, tags, err)
 	}
+	for i := 0; i < 6; i++ {
+		var visitID string
+		if err := pool.QueryRow(ctx, `INSERT INTO tea_session(workspace_id,master_id,chat_id,title,status,ready_at,completed_at)
+			VALUES($1,$2,-2001,$3,'COMPLETED',$4,$4) RETURNING id`, workspaceID, adminID, "Чай "+strconv.Itoa(i+1), now.Add(-time.Hour)).Scan(&visitID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO participation(workspace_id,session_id,user_id,attended_at)
+			VALUES($1,$2,$3,$4)`, workspaceID, visitID, adminID, now.Add(-time.Duration(i+1)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := service.Process(ctx, message(13, 44, 44, "/profile")); err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +178,19 @@ func TestTastingPrivateRatingsAndPassport(t *testing.T) {
 	}
 	if !strings.Contains(string(profile), "Шу &lt;особый&gt;") {
 		t.Fatalf("profile HTML not escaped: %s", profile)
+	}
+	if !strings.Contains(string(profile), "Далее") {
+		t.Fatalf("passport history lacks pagination: %s", profile)
+	}
+	if _, err := service.Process(ctx, callback(19, 11, "t:p:"+workspaceID+":1")); err != nil {
+		t.Fatal(err)
+	}
+	var secondPage []byte
+	if err := pool.QueryRow(ctx, `SELECT payload FROM telegram_outbound WHERE bot_id=777 AND update_id=19`).Scan(&secondPage); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(secondPage), "стр. 2") || !strings.Contains(string(secondPage), "Назад") {
+		t.Fatalf("passport page 2: %s", secondPage)
 	}
 	if err := identity.New(adapterpostgres.NewIdentityStore(pool), 777, map[int64]int64{-2002: 44}, "Europe/Moscow").Bootstrap(ctx); err != nil {
 		t.Fatal(err)
