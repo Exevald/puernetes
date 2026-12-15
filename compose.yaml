@@ -42,6 +42,8 @@ services:
       FACTS_ENABLED: ${FACTS_ENABLED:-true}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      NLP_AI_ENABLED: ${NLP_AI_ENABLED:-false}
+      NLP_AI_DAILY_LIMIT: ${NLP_AI_DAILY_LIMIT:-300}
     ports:
       - "127.0.0.1:8080:8080"
 
