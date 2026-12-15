@@ -17,9 +17,18 @@ const (
 	intentSessionsQuery = `SELECT ` + sessionFields + ` FROM tea_session
 		WHERE workspace_id=$1 AND chat_id=$2 AND thread_id=$3
 		AND status IN ('PLANNED','PREPARING','BREWING','READY') ORDER BY created_at DESC LIMIT 50`
+	reserveIntentCallQuery = `INSERT INTO intent_usage(workspace_id,usage_date,calls)
+		VALUES($1,$2,1) ON CONFLICT(workspace_id,usage_date) DO UPDATE SET calls=intent_usage.calls+1
+		WHERE intent_usage.calls<$3 RETURNING calls`
 	insertIntentObservationQuery = `INSERT INTO intent_observation
-		(workspace_id,chat_id,thread_id,message_id,source_at,candidate,reason_code,created_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(workspace_id,chat_id,message_id) DO NOTHING`
+		(workspace_id,chat_id,thread_id,message_id,source_at,candidate,reason_code,created_at,evaluator_version)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(workspace_id,chat_id,message_id) DO NOTHING`
+	intentAutoGateQuery = `SELECT
+		count(*) FILTER(WHERE candidate='CREATE_SESSION' AND expected='CREATE_SESSION')::int,
+		count(*) FILTER(WHERE candidate='CREATE_SESSION' AND expected<>'CREATE_SESSION')::int,
+		count(*) FILTER(WHERE expected='NO_ACTION')::int
+		FROM intent_observation WHERE workspace_id=$1 AND evaluator_version=2
+		AND expected IS NOT NULL AND created_at>=$2`
 	nextIntentObservationQuery = `SELECT o.id,o.workspace_id,o.chat_id,o.thread_id,o.message_id,o.source_at,
 		o.candidate,o.reason_code,o.created_at FROM intent_observation o
 		JOIN membership m ON m.workspace_id=o.workspace_id
@@ -67,10 +76,24 @@ func (t *sessionTx) IntentSessions(ctx context.Context, workspaceID string, chat
 	return t.sessionList(ctx, intentSessionsQuery, workspaceID, chatID, threadID)
 }
 
-func (t *sessionTx) SaveIntentObservation(ctx context.Context, o sessionapp.IntentObservation) error {
-	_, err := t.tx.Exec(ctx, insertIntentObservationQuery, o.WorkspaceID, o.ChatID, o.ThreadID,
-		o.MessageID, o.SourceAt, o.Candidate, o.ReasonCode, o.CreatedAt)
-	return err
+func (t *sessionTx) ReserveIntentCall(ctx context.Context, workspaceID string, now time.Time, limit int) (bool, error) {
+	var calls int
+	err := t.tx.QueryRow(ctx, reserveIntentCallQuery, workspaceID, now.UTC().Format(time.DateOnly), limit).Scan(&calls)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (t *sessionTx) IntentAutoGate(ctx context.Context, workspaceID string, cutoff time.Time) (truePositive, falsePositive, negatives int, err error) {
+	err = t.tx.QueryRow(ctx, intentAutoGateQuery, workspaceID, cutoff).Scan(&truePositive, &falsePositive, &negatives)
+	return truePositive, falsePositive, negatives, err
+}
+
+func (t *sessionTx) SaveIntentObservation(ctx context.Context, o sessionapp.IntentObservation) (bool, error) {
+	tag, err := t.tx.Exec(ctx, insertIntentObservationQuery, o.WorkspaceID, o.ChatID, o.ThreadID,
+		o.MessageID, o.SourceAt, o.Candidate, o.ReasonCode, o.CreatedAt, o.EvaluatorVersion)
+	return tag.RowsAffected() == 1, err
 }
 
 func (t *sessionTx) NextIntentObservation(ctx context.Context, telegramID int64, cutoff time.Time) (sessionapp.IntentObservation, error) {

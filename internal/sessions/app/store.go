@@ -62,6 +62,7 @@ type CatalogTea struct {
 type IntentObservation struct {
 	ID, WorkspaceID, Candidate, ReasonCode string
 	ChatID, ThreadID, MessageID            int64
+	EvaluatorVersion                       int
 	SourceAt, CreatedAt                    time.Time
 }
 
@@ -113,8 +114,10 @@ type Tx interface {
 	SetMemberRole(context.Context, string, int64, string) (string, string, int64, error)
 	AuditSetting(context.Context, string, string, string, string, string, string) error
 	ShadowContext(context.Context, int64, int64) (string, string, string, error)
+	ReserveIntentCall(context.Context, string, time.Time, int) (bool, error)
+	IntentAutoGate(context.Context, string, time.Time) (int, int, int, error)
 	IntentSessions(context.Context, string, int64, int64) ([]domain.Session, error)
-	SaveIntentObservation(context.Context, IntentObservation) error
+	SaveIntentObservation(context.Context, IntentObservation) (bool, error)
 	NextIntentObservation(context.Context, int64, time.Time) (IntentObservation, error)
 	LabelIntentObservation(context.Context, int64, string, IntentKind, time.Time) (bool, error)
 	IntentScores(context.Context, int64, time.Time) ([]IntentScore, int, error)

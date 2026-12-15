@@ -32,13 +32,20 @@ const (
 	commandNLP        = "/nlp"
 	offValue          = "off"
 	privateChatType   = "private"
+	nlpModeSetting    = "nlp_mode"
+	nlpShadowMode     = "SHADOW"
+	nlpAIShadowMode   = "AI_SHADOW"
+	nlpAutoMode       = "CHAT_AUTO"
 )
 
 type Service struct {
-	store      Store
-	botID      int64
-	now        func() time.Time
-	requestTTL time.Duration
+	store        Store
+	botID        int64
+	now          func() time.Time
+	requestTTL   time.Duration
+	classifier   IntentClassifier
+	aiEnabled    bool
+	aiDailyLimit int
 }
 
 func New(store Store, botID int64, now func() time.Time, requestTTL ...time.Duration) *Service {
@@ -50,6 +57,14 @@ func New(store Store, botID int64, now func() time.Time, requestTTL ...time.Dura
 		ttl = requestTTL[0]
 	}
 	return &Service{store: store, botID: botID, now: now, requestTTL: ttl}
+}
+
+// ConfigureIntentAI is called once at startup before the service handles updates.
+func (s *Service) ConfigureIntentAI(classifier IntentClassifier, dailyLimit int) {
+	if classifier == nil || dailyLimit < 1 {
+		return
+	}
+	s.classifier, s.aiEnabled, s.aiDailyLimit = classifier, true, dailyLimit
 }
 
 func Handles(update identity.Update) bool {
@@ -78,6 +93,15 @@ func (s *Service) Process(ctx context.Context, update identity.Update) (identity
 	if update.Callback != nil {
 		result.CallbackID = update.Callback.ID
 	}
+	var intent IntentResult
+	var intentMode string
+	if update.Message != nil && isOrdinaryGroupMessage(*update.Message) {
+		var err error
+		intent, intentMode, err = s.prepareIntent(ctx, *update.Message)
+		if err != nil {
+			return result, err
+		}
+	}
 	tx, err := s.store.Begin(ctx)
 	if err != nil {
 		return result, err
@@ -92,7 +116,7 @@ func (s *Service) Process(ctx context.Context, update identity.Update) (identity
 		return result, nil
 	}
 	if update.Message != nil {
-		err = s.processMessage(ctx, tx, update.UpdateID, *update.Message)
+		err = s.processMessage(ctx, tx, update.UpdateID, *update.Message, intent, intentMode)
 	} else if update.Callback != nil {
 		if strings.HasPrefix(update.Callback.Data, "sh:") {
 			result.CallbackText, err = s.shadowCallback(ctx, tx, update.UpdateID, *update.Callback)
@@ -106,12 +130,16 @@ func (s *Service) Process(ctx context.Context, update identity.Update) (identity
 	return result, tx.Commit(ctx)
 }
 
-func (s *Service) processMessage(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {
+func isOrdinaryGroupMessage(msg identity.Message) bool {
+	return msg.Chat.Type != privateChatType && msg.Text != "" && !strings.HasPrefix(strings.TrimSpace(msg.Text), "/")
+}
+
+func (s *Service) processMessage(ctx context.Context, tx Tx, updateID int64, msg identity.Message, intent IntentResult, intentMode string) error {
 	switch {
 	case msg.Chat.Type == privateChatType:
 		return s.shadowReview(ctx, tx, updateID, msg)
-	case msg.Text != "" && !strings.HasPrefix(strings.TrimSpace(msg.Text), "/"):
-		return s.observeIntent(ctx, tx, msg)
+	case isOrdinaryGroupMessage(msg):
+		return s.observeIntent(ctx, tx, updateID, msg, intent, intentMode)
 	default:
 		return s.message(ctx, tx, updateID, msg)
 	}

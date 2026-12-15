@@ -29,9 +29,16 @@ type Config struct {
 	FactsEnabled     bool
 	GeminiAPIKey     string
 	GeminiModel      string
+	NLPAIEnabled     bool
+	NLPAIDailyLimit  int
 	AllowedChats     map[int64]int64 // chat ID -> bootstrap administrator Telegram user ID
 	RequestTTL       time.Duration
 }
+
+const (
+	trueValue  = "true"
+	falseValue = "false"
+)
 
 func Load() (Config, error) {
 	return Parse(os.LookupEnv)
@@ -57,19 +64,18 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 		FactsEnabled:     true,
 		GeminiAPIKey:     get("GEMINI_API_KEY", ""),
 		GeminiModel:      get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+		NLPAIDailyLimit:  300,
 		AllowedChats:     make(map[int64]int64),
 		RequestTTL:       time.Hour,
+	}
+	if err := configureNLPAI(&cfg, get); err != nil {
+		return Config{}, err
 	}
 	if err := configureMiniApp(&cfg, get); err != nil {
 		return Config{}, err
 	}
-	switch get("FACTS_ENABLED", "true") {
-	case "true":
-		cfg.FactsEnabled = true
-	case "false":
-		cfg.FactsEnabled = false
-	default:
-		return Config{}, errors.New("FACTS_ENABLED must be true or false")
+	if err := configureFacts(&cfg, get); err != nil {
+		return Config{}, err
 	}
 	requestTTL, err := parseRequestTTL(get("TEA_REQUEST_TTL", "60m"))
 	if err != nil {
@@ -140,6 +146,37 @@ func Parse(lookup func(string) (string, bool)) (Config, error) {
 	return cfg, nil
 }
 
+func configureNLPAI(cfg *Config, get func(string, string) string) error {
+	switch get("NLP_AI_ENABLED", falseValue) {
+	case trueValue:
+		cfg.NLPAIEnabled = true
+	case falseValue:
+	default:
+		return errors.New("NLP_AI_ENABLED must be true or false")
+	}
+	limit, err := strconv.Atoi(get("NLP_AI_DAILY_LIMIT", "300"))
+	if err != nil || limit < 1 || limit > 10000 {
+		return errors.New("NLP_AI_DAILY_LIMIT must be between 1 and 10000")
+	}
+	cfg.NLPAIDailyLimit = limit
+	if cfg.NLPAIEnabled && cfg.GeminiAPIKey == "" {
+		return errors.New("GEMINI_API_KEY is required when NLP_AI_ENABLED is true")
+	}
+	return nil
+}
+
+func configureFacts(cfg *Config, get func(string, string) string) error {
+	switch get("FACTS_ENABLED", trueValue) {
+	case trueValue:
+		cfg.FactsEnabled = true
+	case falseValue:
+		cfg.FactsEnabled = false
+	default:
+		return errors.New("FACTS_ENABLED must be true or false")
+	}
+	return nil
+}
+
 func parseLogLevel(value string) (slog.Level, error) {
 	switch strings.ToLower(value) {
 	case "debug":
@@ -156,10 +193,10 @@ func parseLogLevel(value string) (slog.Level, error) {
 }
 
 func configureMiniApp(cfg *Config, get func(string, string) string) error {
-	switch get("MINI_APP_ENABLED", "false") {
-	case "true":
+	switch get("MINI_APP_ENABLED", falseValue) {
+	case trueValue:
 		cfg.MiniAppEnabled = true
-	case "false":
+	case falseValue:
 		return nil
 	default:
 		return errors.New("MINI_APP_ENABLED must be true or false")

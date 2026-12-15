@@ -127,7 +127,7 @@ func TestCatalogEditorPhotoAndSessionSelection(t *testing.T) {
 		t.Fatalf("invalid infusion scheduled: %v", err)
 	}
 	timed, err := sessions.StartRecipeTimer(ctx, -2001, 12, sessionID, recipeID, 1, selected.Version)
-	if err != nil || timed.Version != selected.Version+1 || timed.Status != "PREPARING" {
+	if err != nil || timed.Version != selected.Version+1 || timed.Status != preparingStatus {
 		t.Fatalf("manual recipe timer: %+v %v", timed, err)
 	}
 	processSession(group(42, 12, -2001, "/timerrecipe "+recipeID+" 2"))

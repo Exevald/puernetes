@@ -6,8 +6,10 @@ import (
 	"time"
 )
 
+const databaseURLKey = "DATABASE_URL"
+const testDSN = "postgres://user@localhost/tea"
+
 func TestParse(t *testing.T) {
-	const databaseURLKey = "DATABASE_URL"
 	dsn := "postgres://user@localhost:5432/tea"
 	tests := []struct {
 		name string
@@ -41,7 +43,7 @@ func TestParse(t *testing.T) {
 
 func TestRequestTTL(t *testing.T) {
 	cfg, err := Parse(func(key string) (string, bool) {
-		values := map[string]string{"DATABASE_URL": "postgres://user@localhost/tea", "TEA_REQUEST_TTL": "90m"}
+		values := map[string]string{databaseURLKey: testDSN, "TEA_REQUEST_TTL": "90m"}
 		value, ok := values[key]
 		return value, ok
 	})
@@ -50,9 +52,28 @@ func TestRequestTTL(t *testing.T) {
 	}
 }
 
+func TestNLPAIConfig(t *testing.T) {
+	values := map[string]string{databaseURLKey: testDSN, "NLP_AI_ENABLED": "true"}
+	parse := func() (Config, error) {
+		return Parse(func(key string) (string, bool) { value, ok := values[key]; return value, ok })
+	}
+	if _, err := parse(); err == nil || !strings.Contains(err.Error(), "GEMINI_API_KEY") {
+		t.Fatalf("missing AI key accepted: %v", err)
+	}
+	values["GEMINI_API_KEY"] = "test-key"
+	values["NLP_AI_DAILY_LIMIT"] = "12"
+	if cfg, err := parse(); err != nil || !cfg.NLPAIEnabled || cfg.NLPAIDailyLimit != 12 {
+		t.Fatalf("AI config: %+v %v", cfg, err)
+	}
+	values["NLP_AI_DAILY_LIMIT"] = "0"
+	if _, err := parse(); err == nil || !strings.Contains(err.Error(), "NLP_AI_DAILY_LIMIT") {
+		t.Fatalf("invalid daily limit accepted: %v", err)
+	}
+}
+
 func TestTelegramConfig(t *testing.T) {
 	base := map[string]string{
-		"DATABASE_URL":       "postgres://user@localhost/tea",
+		"DATABASE_URL":       testDSN,
 		"TELEGRAM_MODE":      "polling",
 		"TELEGRAM_BOT_TOKEN": "test-token",
 		"ALLOWED_CHAT_IDS":   "-1001234567890",

@@ -9,10 +9,12 @@ import (
 	"time"
 
 	identity "github.com/Exevald/puernetes/internal/identity/app"
+	"github.com/Exevald/puernetes/internal/sessions/domain"
 	"github.com/google/uuid"
 )
 
 const shadowTTL = 7 * 24 * time.Hour
+const aiIntentTimeout = 5 * time.Second
 
 var shadowLabels = []struct {
 	code  string
@@ -26,24 +28,61 @@ var shadowLabels = []struct {
 	{"r", MarkReady, "Готово"},
 }
 
-func (s *Service) observeIntent(ctx context.Context, tx Tx, msg identity.Message) error {
-	if msg.From == nil || msg.From.IsBot || msg.From.ID == s.botID || msg.MessageID <= 0 {
-		return nil
+func (s *Service) prepareIntent(ctx context.Context, msg identity.Message) (IntentResult, string, error) {
+	if !s.aiEnabled || msg.From == nil || msg.From.IsBot || msg.From.ID == s.botID ||
+		msg.ForwardOrigin != nil || msg.Quote != nil || msg.ReplyToMessage != nil ||
+		msg.Text == "" || len(msg.Text) > 1024 || msg.MessageID <= 0 {
+		return IntentResult{}, "", nil
 	}
+	if hasPrivateIntentData(msg.Text) {
+		return IntentResult{}, "", nil
+	}
+	if msg.Date > 0 {
+		age := s.now().UTC().Sub(time.Unix(msg.Date, 0).UTC())
+		if age > 5*time.Minute || age < -time.Minute {
+			return IntentResult{}, "", nil
+		}
+	}
+	tx, err := s.store.Begin(ctx)
+	if err != nil {
+		return IntentResult{}, "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	workspaceID, actorID, mode, err := tx.ShadowContext(ctx, msg.Chat.ID, msg.From.ID)
 	if errors.Is(err, ErrNotFound) {
-		return nil
+		return IntentResult{}, "", nil
 	}
-	if err != nil || mode != "SHADOW" {
-		return err
+	if err != nil || mode != nlpAIShadowMode && mode != nlpAutoMode {
+		return IntentResult{}, "", err
 	}
 	if actorID == "" {
 		actorID = "telegram:" + strconv.FormatInt(msg.From.ID, 10)
 	}
 	sessions, err := tx.IntentSessions(ctx, workspaceID, msg.Chat.ID, msg.MessageThreadID)
 	if err != nil {
-		return err
+		return IntentResult{}, "", err
 	}
+	allowed, err := tx.ReserveIntentCall(ctx, workspaceID, s.now().UTC(), s.aiDailyLimit)
+	if err != nil {
+		return IntentResult{}, "", err
+	}
+	if !allowed {
+		return noAction("budget_exhausted"), mode, nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return IntentResult{}, "", err
+	}
+	input := intentInput(msg, workspaceID, actorID, sessions)
+	callCtx, cancel := context.WithTimeout(ctx, aiIntentTimeout)
+	defer cancel()
+	result, err := s.classifier.Classify(callCtx, input)
+	if err != nil {
+		return noAction("model_unavailable"), mode, nil
+	}
+	return result, mode, nil
+}
+
+func intentInput(msg identity.Message, workspaceID, actorID string, sessions []domain.Session) IntentInput {
 	input := IntentInput{Text: msg.Text, WorkspaceID: workspaceID, ActorID: actorID,
 		ChatID: msg.Chat.ID, ThreadID: msg.MessageThreadID,
 		IsForward: msg.ForwardOrigin != nil, IsQuote: msg.Quote != nil,
@@ -56,14 +95,74 @@ func (s *Service) observeIntent(ctx context.Context, tx Tx, msg identity.Message
 			}
 		}
 	}
-	result := EvaluateIntent(input)
+	return input
+}
+
+func (s *Service) observeIntent(ctx context.Context, tx Tx, updateID int64, msg identity.Message, candidate IntentResult, preflightMode string) error {
+	if msg.From == nil || msg.From.IsBot || msg.From.ID == s.botID || msg.MessageID <= 0 {
+		return nil
+	}
+	workspaceID, actorID, mode, err := tx.ShadowContext(ctx, msg.Chat.ID, msg.From.ID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil || mode != nlpShadowMode && mode != nlpAIShadowMode && mode != nlpAutoMode {
+		return err
+	}
+	if actorID == "" {
+		actorID = "telegram:" + strconv.FormatInt(msg.From.ID, 10)
+	}
+	sessions, err := tx.IntentSessions(ctx, workspaceID, msg.Chat.ID, msg.MessageThreadID)
+	if err != nil {
+		return err
+	}
+	input := intentInput(msg, workspaceID, actorID, sessions)
+	var result IntentResult
+	if mode == nlpShadowMode {
+		result = EvaluateIntent(input)
+	} else {
+		if !s.aiEnabled || preflightMode != mode {
+			return nil
+		}
+		result = candidate
+		if result.Kind != NoAction {
+			result = ValidateAIIntent(input, result)
+		}
+	}
 	sourceAt := time.Unix(msg.Date, 0).UTC()
 	if msg.Date <= 0 {
 		sourceAt = s.now().UTC()
 	}
-	return tx.SaveIntentObservation(ctx, IntentObservation{WorkspaceID: workspaceID,
+	version := 1
+	if mode != nlpShadowMode {
+		version = 2
+	}
+	inserted, err := tx.SaveIntentObservation(ctx, IntentObservation{WorkspaceID: workspaceID,
 		ChatID: msg.Chat.ID, ThreadID: msg.MessageThreadID, MessageID: msg.MessageID,
-		SourceAt: sourceAt, Candidate: string(result.Kind), ReasonCode: result.ReasonCode, CreatedAt: s.now().UTC()})
+		EvaluatorVersion: version, SourceAt: sourceAt, Candidate: string(result.Kind), ReasonCode: result.ReasonCode, CreatedAt: s.now().UTC()})
+	if err != nil {
+		return err
+	}
+	if !inserted || mode != nlpAutoMode || result.Kind == NoAction {
+		return nil
+	}
+	actor, err := tx.Actor(ctx, msg.Chat.ID, msg.From.ID, msg.From.FirstName, true)
+	if err != nil {
+		return err
+	}
+	if actor.WorkspaceID != workspaceID || actor.UserID != actorID && !strings.HasPrefix(actorID, "telegram:") {
+		return nil
+	}
+	spec := CreateSpec{Title: strings.TrimSpace(result.Title), TeaType: result.TeaType, Status: domain.Preparing}
+	if result.DelaySeconds > 0 {
+		when := s.now().UTC().Add(time.Duration(result.DelaySeconds) * time.Second)
+		spec.PlannedAt, spec.Status = &when, domain.Planned
+	}
+	_, err = s.createSession(ctx, tx, actor, msg.Chat.ID, msg.MessageThreadID, spec, strconv.FormatInt(updateID, 10))
+	if errors.Is(err, ErrConflict) {
+		return nil
+	}
+	return err
 }
 
 func (s *Service) shadowReview(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {

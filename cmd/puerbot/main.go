@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Exevald/puernetes"
+	"github.com/Exevald/puernetes/internal/adapters/geminiintent"
 	"github.com/Exevald/puernetes/internal/adapters/httpapi"
 	"github.com/Exevald/puernetes/internal/adapters/postgres"
 	"github.com/Exevald/puernetes/internal/adapters/telegram"
@@ -155,6 +156,9 @@ func startTelegram(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, l
 	}
 	service := identity.New(postgres.NewIdentityStore(pool), me.ID, cfg.AllowedChats, cfg.DefaultTimezone, client)
 	sessions := sessionapp.New(postgres.NewSessionStore(pool), me.ID, time.Now, cfg.RequestTTL)
+	if cfg.NLPAIEnabled {
+		sessions.ConfigureIntentAI(geminiintent.New(cfg.GeminiAPIKey, cfg.GeminiModel, nil), cfg.NLPAIDailyLimit)
+	}
 	catalog := catalogapp.New(postgres.NewCatalogStore(pool), me.ID, time.Now)
 	schedule := scheduleapp.New(postgres.NewScheduleStore(pool), time.Now, me.ID)
 	polls := pollapp.New(postgres.NewPollStore(pool), me.ID, time.Now)

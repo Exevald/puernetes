@@ -12,6 +12,8 @@ import (
 
 type workspaceChange struct{ key, value, result string }
 
+const nlpAutoArg = "auto"
+
 func parseWorkspaceChange(cmd, arg string) (workspaceChange, bool) {
 	switch cmd {
 	case commandTimezone:
@@ -43,10 +45,18 @@ func parseWorkspaceChange(cmd, arg string) (workspaceChange, bool) {
 		}
 		return workspaceChange{"retention_days", arg, fmt.Sprintf("Хранение подробной истории: %d дней", days)}, true
 	case commandNLP:
-		if arg != "off" && arg != "shadow" {
+		if arg != "off" && arg != "shadow" && arg != "ai-shadow" && arg != nlpAutoArg {
 			return workspaceChange{}, false
 		}
-		return workspaceChange{"nlp_mode", strings.ToUpper(arg), "Режим анализа сообщений: " + arg}, true
+		mode := strings.ToUpper(strings.ReplaceAll(arg, "-", "_"))
+		if arg == nlpAutoArg {
+			mode = nlpAutoMode
+		}
+		result := "Режим анализа сообщений: " + arg
+		if arg == "ai-shadow" || arg == nlpAutoArg {
+			result += ". Сообщения этой группы анализирует внешний ИИ-провайдер; текст не хранится ботом."
+		}
+		return workspaceChange{nlpModeSetting, mode, result}, true
 	default:
 		return workspaceChange{}, false
 	}
@@ -63,6 +73,20 @@ func (s *Service) workspaceAdminCommand(ctx context.Context, tx Tx, updateID int
 	change, ok := parseWorkspaceChange(cmd, arg)
 	if !ok {
 		return s.adminUsage(ctx, tx, updateID, msg)
+	}
+	if change.key == nlpModeSetting && (change.value == nlpAIShadowMode || change.value == nlpAutoMode) && !s.aiEnabled {
+		return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID, "ИИ-анализ пока недоступен: серверный флаг или ключ не настроены.")
+	}
+	if change.key == nlpModeSetting && change.value == nlpAutoMode {
+		truePositive, falsePositive, negatives, err := tx.IntentAutoGate(ctx, actor.WorkspaceID, s.now().UTC().Add(-shadowTTL))
+		if err != nil {
+			return err
+		}
+		if truePositive+falsePositive < 40 || negatives < 200 || truePositive*100 < 95*(truePositive+falsePositive) {
+			return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID,
+				fmt.Sprintf("Автоматический режим пока недоступен: проверьте AI shadow. Точных созданий %d/%d (нужно ≥95%% и ≥40 кандидатов), обычных сообщений %d/200.",
+					truePositive, truePositive+falsePositive, negatives))
+		}
 	}
 	old, version, err := tx.WorkspaceSetting(ctx, actor.WorkspaceID, change.key, change.value)
 	if err != nil {
@@ -104,5 +128,5 @@ func (s *Service) finishAdminChange(ctx context.Context, tx Tx, updateID int64, 
 
 func (s *Service) adminUsage(ctx context.Context, tx Tx, updateID int64, msg identity.Message) error {
 	return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID,
-		"Формат: /timezone Europe/Moscow; /groupplace Кухня (или off); /dmflag on|off; /retention 30..365; /role user_id ADMIN|MEMBER|CATALOG_EDITOR; /nlp off|shadow")
+		"Формат: /timezone Europe/Moscow; /groupplace Кухня (или off); /dmflag on|off; /retention 30..365; /role user_id ADMIN|MEMBER|CATALOG_EDITOR; /nlp off|shadow|ai-shadow|auto")
 }

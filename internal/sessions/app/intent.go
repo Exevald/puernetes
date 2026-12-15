@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +21,13 @@ const (
 	MarkBrewing      IntentKind = "MARK_BREWING"
 	MarkReady        IntentKind = "MARK_READY"
 )
+
+const (
+	reasonExplicitInvitation  = "explicit_invitation"
+	reasonExplicitPreparation = "explicit_preparation"
+)
+
+var privateNumberPattern = regexp.MustCompile(`\d[\d\s()+-]{8,}\d`)
 
 // IntentInput contains only the context needed to classify one group message.
 // Callers must obtain actor and workspace identity from trusted server state.
@@ -41,9 +50,71 @@ type IntentInput struct {
 type IntentResult struct {
 	Kind         IntentKind
 	TeaType      string
+	Title        string
 	DelaySeconds int
 	SessionID    string
 	ReasonCode   string
+	Confidence   string
+}
+
+// IntentClassifier interprets untrusted text. Its result is a proposal, never authority.
+type IntentClassifier interface {
+	Classify(context.Context, IntentInput) (IntentResult, error)
+}
+
+// ValidateAIIntent applies server-owned policy to an untrusted model proposal.
+func ValidateAIIntent(input IntentInput, result IntentResult) IntentResult {
+	if !eligibleAIInput(input) {
+		return noAction("excluded_origin")
+	}
+	if result.Kind == NoAction {
+		return noAction("model_no_action")
+	}
+	if !validAIFields(result) {
+		return noAction("invalid_candidate")
+	}
+	if result.Kind != CreateSession && result.Kind != StartPreparation {
+		return noAction("unsupported_candidate")
+	}
+	if result.Kind == CreateSession && result.ReasonCode != reasonExplicitInvitation ||
+		result.Kind == StartPreparation && result.ReasonCode != reasonExplicitPreparation ||
+		result.Kind == StartPreparation && (result.Title != "" || result.DelaySeconds != 0) {
+		return noAction("invalid_candidate")
+	}
+	if len(matchingIntentSessions(input)) != 0 {
+		return noAction("existing_session")
+	}
+	return result
+}
+
+func eligibleAIInput(input IntentInput) bool {
+	return !input.IsBot && !input.IsPrivate && !input.IsForward && !input.IsQuote && !input.IsEdited &&
+		!input.IsReply && input.WorkspaceID != "" && input.ActorID != "" && input.ChatID != 0 &&
+		input.Text != "" && len(input.Text) <= 1024 && !strings.HasPrefix(strings.TrimSpace(input.Text), "/") &&
+		!hasPrivateIntentData(input.Text)
+}
+
+func hasPrivateIntentData(text string) bool {
+	lower := strings.ToLower(text)
+	if strings.ContainsAny(lower, "@₽") || strings.Contains(lower, "http://") || strings.Contains(lower, "https://") ||
+		privateNumberPattern.MatchString(lower) {
+		return true
+	}
+	for _, word := range []string{"пароль", "токен", "оплат", "паспорт", "телефон", "почта", "email"} {
+		if strings.Contains(lower, word) {
+			return true
+		}
+	}
+	return false
+}
+
+func validAIFields(result IntentResult) bool {
+	return result.Confidence == "high" &&
+		(result.ReasonCode == reasonExplicitInvitation || result.ReasonCode == reasonExplicitPreparation) &&
+		result.DelaySeconds >= 0 && result.DelaySeconds <= 86400 &&
+		len([]rune(result.Title)) <= 80 && len([]rune(result.TeaType)) <= 80 &&
+		!strings.ContainsAny(result.Title, "\n\r") && !strings.ContainsAny(result.TeaType, "\n\r") &&
+		result.SessionID == ""
 }
 
 // EvaluateIntent is an offline, side-effect-free candidate evaluator.
@@ -88,7 +159,7 @@ func evaluateInvitation(input IntentInput, sessions []domain.Session, teaType st
 	if hasActiveIntentSession(sessions) {
 		return noAction("existing_session")
 	}
-	return IntentResult{Kind: CreateSession, TeaType: teaType, DelaySeconds: delay, ReasonCode: "explicit_invitation"}
+	return IntentResult{Kind: CreateSession, TeaType: teaType, DelaySeconds: delay, ReasonCode: reasonExplicitInvitation}
 }
 
 func evaluatePreparation(input IntentInput, sessions []domain.Session) IntentResult {
@@ -102,7 +173,7 @@ func evaluatePreparation(input IntentInput, sessions []domain.Session) IntentRes
 	if len(planned) > 1 || (!input.IsReply && len(planned) == 1) {
 		return noAction("ambiguous_session")
 	}
-	result := IntentResult{Kind: StartPreparation, ReasonCode: "explicit_preparation"}
+	result := IntentResult{Kind: StartPreparation, ReasonCode: reasonExplicitPreparation}
 	if len(planned) == 1 {
 		result.SessionID = planned[0].ID
 	}

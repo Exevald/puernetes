@@ -95,7 +95,7 @@ func assertScheduleOffState(ctx context.Context, t *testing.T, pool *pgxpool.Poo
 	if err := pool.QueryRow(ctx, `SELECT status FROM tea_session WHERE id=$1`, sessions[2]).Scan(&past); err != nil {
 		t.Fatal(err)
 	}
-	if active != "PREPARING" || past != "PLANNED" {
+	if active != preparingStatus || past != "PLANNED" {
 		t.Fatalf("active/past changed: %s %s", active, past)
 	}
 	var canceled int
