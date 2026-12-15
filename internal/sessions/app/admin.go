@@ -53,8 +53,11 @@ func parseWorkspaceChange(cmd, arg string) (workspaceChange, bool) {
 			mode = nlpAutoMode
 		}
 		result := "Режим анализа сообщений: " + arg
-		if arg == "ai-shadow" || arg == nlpAutoArg {
-			result += ". Сообщения этой группы анализирует внешний ИИ-провайдер; текст не хранится ботом."
+		if arg == "ai-shadow" {
+			result = "Режим ai-shadow: бот только записывает оценки, не создаёт чаепития и не отвечает на обычные сообщения. Результаты доступны администратору через /shadow в личном чате. Сообщения анализирует внешний ИИ-провайдер; текст не хранится ботом."
+		}
+		if arg == nlpAutoArg {
+			result = "Автоматический ИИ-анализ включён: однозначные приглашения создают чаепития. Сообщения анализирует внешний ИИ-провайдер; текст не хранится ботом."
 		}
 		return workspaceChange{nlpModeSetting, mode, result}, true
 	default:

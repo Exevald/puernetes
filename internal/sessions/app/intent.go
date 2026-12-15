@@ -78,7 +78,7 @@ func ValidateAIIntent(input IntentInput, result IntentResult) IntentResult {
 	}
 	if result.Kind == CreateSession && result.ReasonCode != reasonExplicitInvitation ||
 		result.Kind == StartPreparation && result.ReasonCode != reasonExplicitPreparation ||
-		result.Kind == StartPreparation && (result.Title != "" || result.DelaySeconds != 0) {
+		result.Kind == StartPreparation && result.DelaySeconds != 0 {
 		return noAction("invalid_candidate")
 	}
 	if len(matchingIntentSessions(input)) != 0 {

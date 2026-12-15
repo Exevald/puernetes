@@ -153,7 +153,11 @@ func (s *Service) observeIntent(ctx context.Context, tx Tx, updateID int64, msg 
 	if actor.WorkspaceID != workspaceID || actor.UserID != actorID && !strings.HasPrefix(actorID, "telegram:") {
 		return nil
 	}
-	spec := CreateSpec{Title: strings.TrimSpace(result.Title), TeaType: result.TeaType, Status: domain.Preparing}
+	title := strings.TrimSpace(result.Title)
+	if result.Kind == StartPreparation {
+		title = strings.TrimSpace(result.TeaType)
+	}
+	spec := CreateSpec{Title: title, TeaType: result.TeaType, Status: domain.Preparing}
 	if result.DelaySeconds > 0 {
 		when := s.now().UTC().Add(time.Duration(result.DelaySeconds) * time.Second)
 		spec.PlannedAt, spec.Status = &when, domain.Planned

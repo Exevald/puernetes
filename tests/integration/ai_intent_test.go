@@ -63,7 +63,7 @@ func TestAIIntentShadowGateAndAutoCreate(t *testing.T) {
 	classifier := &intentFake{result: sessionapp.IntentResult{Kind: sessionapp.CreateSession,
 		Title: aiTeaTitle, TeaType: aiTeaTitle, Confidence: aiHigh, ReasonCode: aiReasonInvitation}}
 	service := sessionapp.New(adapterpostgres.NewSessionStore(pool), 777, func() time.Time { return now })
-	service.ConfigureIntentAI(classifier, 8)
+	service.ConfigureIntentAI(classifier, 9)
 	group := func(updateID, userID, messageID, chatID int64, text string) identity.Update {
 		return identity.Update{UpdateID: updateID, Message: &identity.Message{MessageID: messageID,
 			Date: now.Unix(), Chat: identity.Chat{ID: chatID, Type: groupType},
@@ -81,10 +81,7 @@ func TestAIIntentShadowGateAndAutoCreate(t *testing.T) {
 		t.Fatalf("non-admin changed mode: %s %v", mode, err)
 	}
 	process(group(2, 11, 102, -2001, "/nlp ai-shadow"))
-	var notice string
-	if err := pool.QueryRow(ctx, `SELECT payload::text FROM telegram_outbound WHERE update_id=2`).Scan(&notice); err != nil || !strings.Contains(notice, "внешний ИИ-провайдер") {
-		t.Fatalf("missing group disclosure: %s %v", notice, err)
-	}
+	assertAINotice(ctx, t, pool)
 	process(group(3, 12, 103, -2001, "Приходите на шу пуэр через пять минут"))
 	process(group(16, 12, 116, -2001, "Мой email tea@example.com, приходите на чай"))
 	if classifier.calls != 1 {
@@ -123,17 +120,20 @@ func TestAIIntentShadowGateAndAutoCreate(t *testing.T) {
 	process(group(11, 12, 110, -2001, "Приходите на чай"))
 	classifier.err = nil
 	classifier.result = sessionapp.IntentResult{Kind: sessionapp.StartPreparation,
-		Confidence: aiHigh, ReasonCode: "explicit_preparation"}
+		Title: "Приготовление Шу", TeaType: "Шу", Confidence: aiHigh, ReasonCode: "explicit_preparation"}
 	process(group(12, 13, 112, -2001, "Ставлю чайник"))
 	classifier.result = sessionapp.IntentResult{Kind: sessionapp.CreateSession, Title: aiShengTitle,
 		TeaType: aiShengTitle, DelaySeconds: 300, Confidence: aiHigh, ReasonCode: aiReasonInvitation}
 	process(group(13, 14, 113, -2001, "Зову на шен через пять минут"))
+	classifier.result = sessionapp.IntentResult{Kind: sessionapp.StartPreparation,
+		Confidence: aiHigh, ReasonCode: "explicit_preparation"}
+	process(group(17, 16, 117, -2001, "Ставлю чайник"))
 	process(group(14, 15, 114, -2001, "Зову на чай"))      // daily budget exhausted
 	process(group(15, 12, 115, -2002, "Приходите на чай")) // other workspace is OFF
-	if classifier.calls != 8 {
+	if classifier.calls != 9 {
 		t.Fatalf("unexpected classifier calls: %d", classifier.calls)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tea_session`).Scan(&sessions); err != nil || sessions != 3 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tea_session`).Scan(&sessions); err != nil || sessions != 4 {
 		t.Fatalf("unexpected sessions: %d %v", sessions, err)
 	}
 	assertAIAdditionalCreations(ctx, t, pool, now)
@@ -143,13 +143,27 @@ func TestAIIntentShadowGateAndAutoCreate(t *testing.T) {
 	}
 }
 
+func assertAINotice(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	var notice string
+	if err := pool.QueryRow(ctx, `SELECT payload::text FROM telegram_outbound WHERE update_id=2`).Scan(&notice); err != nil ||
+		!strings.Contains(notice, "внешний ИИ-провайдер") || !strings.Contains(notice, "не создаёт чаепития") {
+		t.Fatalf("missing group disclosure: %s %v", notice, err)
+	}
+}
+
 func assertAIAdditionalCreations(ctx context.Context, t *testing.T, pool *pgxpool.Pool, now time.Time) {
 	t.Helper()
 	var preparingTitle, preparingState string
 	if err := pool.QueryRow(ctx, `SELECT s.title,s.status FROM tea_session s
 		JOIN app_user u ON u.id=s.master_id WHERE u.tg_user_id=13`).Scan(&preparingTitle, &preparingState); err != nil ||
-		preparingTitle != "" || preparingState != preparingStatus {
+		preparingTitle != "Шу" || preparingState != preparingStatus {
 		t.Fatalf("preparation session: %q %s %v", preparingTitle, preparingState, err)
+	}
+	var unknownTitle string
+	if err := pool.QueryRow(ctx, `SELECT s.title FROM tea_session s
+		JOIN app_user u ON u.id=s.master_id WHERE u.tg_user_id=16`).Scan(&unknownTitle); err != nil || unknownTitle != "" {
+		t.Fatalf("unknown tea title: %q %v", unknownTitle, err)
 	}
 	var plannedAt time.Time
 	var plannedTitle, plannedState string
