@@ -83,6 +83,8 @@ func TestAIIntentShadowGateAndAutoCreate(t *testing.T) {
 	process(group(2, 11, 102, -2001, "/nlp ai-shadow"))
 	assertAINotice(ctx, t, pool)
 	process(group(3, 12, 103, -2001, "Приходите на шу пуэр через пять минут"))
+	process(group(18, 11, 118, -2001, "/shadow"))
+	assertAIGroupShadowHint(ctx, t, pool)
 	process(group(16, 12, 116, -2001, "Мой email tea@example.com, приходите на чай"))
 	if classifier.calls != 1 {
 		t.Fatalf("classifier calls=%d", classifier.calls)
@@ -149,6 +151,15 @@ func assertAINotice(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	if err := pool.QueryRow(ctx, `SELECT payload::text FROM telegram_outbound WHERE update_id=2`).Scan(&notice); err != nil ||
 		!strings.Contains(notice, "внешний ИИ-провайдер") || !strings.Contains(notice, "не создаёт чаепития") {
 		t.Fatalf("missing group disclosure: %s %v", notice, err)
+	}
+}
+
+func assertAIGroupShadowHint(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	var reply string
+	if err := pool.QueryRow(ctx, `SELECT payload::text FROM telegram_outbound WHERE update_id=18`).Scan(&reply); err != nil ||
+		!strings.Contains(reply, "личный чат") {
+		t.Fatalf("missing group shadow hint: %s %v", reply, err)
 	}
 }
 

@@ -109,7 +109,8 @@ func TestShadowObservationReviewAndRetention(t *testing.T) {
 		From: &identity.User{ID: 11}, Text: "/shadow"}}
 	process(adminReview)
 	var payload string
-	if err := pool.QueryRow(ctx, `SELECT payload::text FROM telegram_outbound WHERE bot_id=777 AND update_id=10`).Scan(&payload); err != nil || !strings.Contains(payload, "sh:") || strings.Contains(payload, "шуууу") {
+	if err := pool.QueryRow(ctx, `SELECT payload::text FROM telegram_outbound WHERE bot_id=777 AND update_id=10`).Scan(&payload); err != nil ||
+		!strings.Contains(payload, "sh:") || !strings.Contains(payload, "сообщение 106") || strings.Contains(payload, "шуууу") {
 		t.Fatalf("review payload: %v %v", payload, err)
 	}
 	var observationID string

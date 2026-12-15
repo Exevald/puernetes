@@ -30,6 +30,7 @@ const (
 	commandRetention  = "/retention"
 	commandRole       = "/role"
 	commandNLP        = "/nlp"
+	commandShadow     = "/shadow"
 	offValue          = "off"
 	privateChatType   = "private"
 	nlpModeSetting    = "nlp_mode"
@@ -75,13 +76,13 @@ func Handles(update identity.Update) bool {
 		return false
 	}
 	if update.Message.Chat.Type == privateChatType {
-		return Command(update.Message.Text) == "/shadow"
+		return Command(update.Message.Text) == commandShadow
 	}
 	if update.Message.Text != "" && !strings.HasPrefix(strings.TrimSpace(update.Message.Text), "/") {
 		return true
 	}
 	switch Command(update.Message.Text) {
-	case commandShu, commandTea, "/now", "/schedule", "/stats", "/status", commandTimezone, commandGroupPlace, commandDMFlag, commandRetention, commandRole, commandNLP, "/ready", "/finish", "/cancel", "/repeat", "/request", "/settea", "/time", "/place", "/capacity", "/format", commandTimer, "/timerrecipe", commandTimerPreset, commandNotify, commandQuiet:
+	case commandShu, commandTea, "/now", "/schedule", "/stats", "/status", commandShadow, commandTimezone, commandGroupPlace, commandDMFlag, commandRetention, commandRole, commandNLP, "/ready", "/finish", "/cancel", "/repeat", "/request", "/settea", "/time", "/place", "/capacity", "/format", commandTimer, "/timerrecipe", commandTimerPreset, commandNotify, commandQuiet:
 		return true
 	default:
 		return false
@@ -138,6 +139,12 @@ func (s *Service) processMessage(ctx context.Context, tx Tx, updateID int64, msg
 	switch {
 	case msg.Chat.Type == privateChatType:
 		return s.shadowReview(ctx, tx, updateID, msg)
+	case Command(msg.Text) == commandShadow:
+		if msg.From == nil || msg.From.IsBot {
+			return nil
+		}
+		return s.reply(ctx, tx, updateID, msg.Chat.ID, msg.MessageThreadID,
+			"Откройте личный чат с ботом и отправьте /shadow. В режиме ai-shadow обычные сообщения не получают ответа в группе.")
 	case isOrdinaryGroupMessage(msg):
 		return s.observeIntent(ctx, tx, updateID, msg, intent, intentMode)
 	default:

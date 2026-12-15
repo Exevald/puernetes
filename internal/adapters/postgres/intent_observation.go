@@ -36,7 +36,7 @@ const (
 		JOIN workspace w ON w.id=o.workspace_id
 		WHERE u.tg_user_id=$1 AND u.private_chat_id=$1 AND m.role='ADMIN'
 		AND m.status='ACTIVE' AND m.observed_at IS NOT NULL AND w.enabled=true
-		AND o.expected IS NULL AND o.created_at >= $2 ORDER BY o.created_at,o.id LIMIT 1`
+		AND o.expected IS NULL AND o.created_at >= $2 ORDER BY o.source_at DESC,o.message_id DESC,o.id DESC LIMIT 1`
 	labelIntentObservationQuery = `UPDATE intent_observation o SET expected=$3,labeled_at=$4::timestamptz
 		FROM membership m JOIN app_user u ON u.id=m.user_id
 		JOIN workspace w ON w.id=m.workspace_id
